@@ -74,6 +74,8 @@ import pipecat.services.kokoro.tts as _kokoro_tts_module
 from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.services.whisper.stt import WhisperSTTServiceMLX
 
+from tts_tuning import FastKokoroTTSService, preload_kokoro
+
 from voice_guard import (
     STT_MODEL,
     GateCore,
@@ -457,19 +459,11 @@ async def run_bot(webrtc_connection: SmallWebRTCConnection, lang: str = "fr"):
         ),
     )
 
-    tts = KokoroTTSService(
+    tts = FastKokoroTTSService(
         voice_id=profile.tts_voice,
+        speed=profile.tts_speed,
         settings=KokoroTTSService.Settings(language=profile.tts_language),
     )
-    if profile.tts_speed != 1.0:
-        # The pipecat service pins speed=1.0; the profile may slow speech
-        # down for learners (MERLIN_TTS_SPEED_EN).
-        _orig_create_stream = tts._kokoro.create_stream
-
-        def _create_stream_speed(text, voice, lang, speed=1.0, **kw):
-            return _orig_create_stream(text, voice=voice, lang=lang, speed=profile.tts_speed, **kw)
-
-        tts._kokoro.create_stream = _create_stream_speed
 
     # Track what the bot says out loud: for barge-in echo detection and for
     # the question detection of the attention gate. (The transcript log of
@@ -733,7 +727,9 @@ app.include_router(stop_router)
 async def lifespan(app: FastAPI):
     get_token()  # generate data/auth-token at first startup
     logger.info("dashboard auth: Bearer token from MERLIN_TOKEN or data/auth-token")
-    asyncio.get_running_loop().run_in_executor(None, _preload_llm)
+    loop = asyncio.get_running_loop()
+    loop.run_in_executor(None, _preload_llm)
+    loop.run_in_executor(None, preload_kokoro)
     yield
     coros = [pc.disconnect() for pc in pcs_map.values()]
     await asyncio.gather(*coros)

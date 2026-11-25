@@ -347,6 +347,14 @@ Suivi des améliorations progressives. Mis à jour à chaque session de travail.
   `tools/test_latency_metrics.py`. **Pas encore vérifié en session réelle**
   (téléphone connecté au moment du déploiement — redémarrage reporté).
   Voir `docs/DECISIONS.md` 2026-10-28.
+- **2026-11-21** — **Latence TTS Kokoro (`tts_tuning.py`, `bot.py`)** :
+  préchargement/partage d'une session ONNX CPU (`MERLIN_KOKORO_THREADS=16`,
+  `inter=1` : 882 ms → 679 ms sur 140 chars, CoreML écarté à 923–948 ms),
+  découpe sur clause pour le premier morceau du tour (`FirstClauseTextAggregator`,
+  `MERLIN_TTS_CLAUSE_SPLIT=1`, `MERLIN_TTS_CLAUSE_MIN_CHARS=28` : 317 ms sur la
+  première clause au lieu de 786–893 ms sur la phrase entière), et phonémisation +
+  trim + synthèse hors boucle asyncio (`FastKokoroTTSService`). Tests :
+  `tools/test_tts_tuning.py`. Voir `docs/DECISIONS.md` 2026-11-21.
 
 ## À faire (par ordre de valeur estimée)
 

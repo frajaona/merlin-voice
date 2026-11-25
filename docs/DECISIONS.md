@@ -2396,6 +2396,45 @@ lu le 13/11. Question de Fred : « est-ce que ça aide notre setup ? ».
   mode débat est promu ; il faudra alors mesurer sur ce Mac : charge GPU
   à côté de qwen, qualité française, latence bout-en-bout.
 
+## 2026-11-21 — Latence TTS Kokoro : session ONNX partagée (`threads=16`), découpe 1re clause, exécution hors boucle
+
+Mesures en usage réel (`data/transcripts.db`, 9 tours via `tools/latency_report.py`) :
+`tts_ttfb_secs` médian **0,36 s**, p90 **0,63 s**, max **0,88 s** (sur la liste
+d'enceintes de 140 chars du 19/11 12:44:31, contre 0,18–0,21 s sur les phrases
+courtes « Je lance ça. » / « Je suis là. »).
+
+Causes mesurées dans Pipecat (`SimpleTextAggregator`) + `kokoro-onnx` :
+1. `SimpleTextAggregator` attend `.`/`!`/`?`/`;`/`…` + un caractère de lookahead
+   avant de lancer `run_tts` ; une phrase longue avec `:` ou `,` bloque jusqu'au
+   point final.
+2. `Kokoro.create_stream` ne coupe qu'à `MAX_PHONEME_LENGTH` (510) → toute
+   phrase normale est synthétisée en un seul `sess.run(...)` avant le 1er octet.
+3. `KokoroTTSService` rechargeait `kokoro-v1.0.onnx` (325 Mo) à chaque session
+   avec `intra_op_num_threads=0` (défaut ORT), et exécutait `phonemize()` +
+   `trim_audio()` sur la boucle asyncio.
+
+Banc CPU/CoreML sur ce Mac (18 cœurs, phrase réelle de 140 chars `ff_siwis`) :
+- `CPUExecutionProvider`, `threads=0` : **882–893 ms**
+- `CPUExecutionProvider`, `intra_op_num_threads=12, inter=1` : **786 ms**
+- `CPUExecutionProvider`, `intra_op_num_threads=16, inter=1` : **679 ms** (~23 % plus rapide)
+- `CoreMLExecutionProvider` : **923–948 ms** (1060/2476 nœuds supportés sur 129 partitions → écarté)
+- 1re clause seule (`« Oui, voici la liste des enceintes que je peux contrôler : »`, 56 chars) : **317 ms** (CPU `threads=12`, avant même que le LLM finisse les 84 chars suivants).
+
+- **Implémentation (`tts_tuning.py`, `bot.py`)** :
+  - `get_shared_kokoro` + `preload_kokoro` au démarrage FastAPI (`lifespan`),
+    `MERLIN_KOKORO_THREADS` (défaut `min(16, cpus-2)` = 16).
+  - `FirstClauseTextAggregator` (`MERLIN_TTS_CLAUSE_SPLIT=1`,
+    `MERLIN_TTS_CLAUSE_MIN_CHARS=28`) : coupe uniquement le **premier** morceau
+    du tour sur `,`, `:`, `—`, `–` suivi d'un espace une fois le seuil atteint
+    (ne coupe jamais `12,5`, `14:30`, ni les préfixes courts comme `Oui,`), puis
+    repasse en mode phrase normal.
+  - `FastKokoroTTSService` : sous-classe `KokoroTTSService`, réutilise la session
+    partagée sans rechargement par session, passe `speed` par appel (sans
+    monkeypatcher l'instance partagée), et déporte `phonemize` (protégé par verrou
+    espeak-ng) + `_create_audio` + `trim_audio` dans `asyncio.to_thread`.
+- **Vérifié** : `tools/test_tts_tuning.py`, `tools/test_latency_metrics.py`,
+  `tools/test_voice_guard.py`.
+
 ## 2026-11-25 — Ternary Bonsai 2.5 27B (PrismML) : qualifié mais dominé par qwen, pas de changement
 
 Source : annonce prismml.com du 24/11 (ternaire de **Qwen3.8 27B dense**,
