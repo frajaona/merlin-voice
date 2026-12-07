@@ -2396,6 +2396,78 @@ lu le 13/11. Question de Fred : « est-ce que ça aide notre setup ? ».
   mode débat est promu ; il faudra alors mesurer sur ce Mac : charge GPU
   à côté de qwen, qualité française, latence bout-en-bout.
 
+## 2026-11-21 — Inkling 2 Mini (`inkling-2-mini`) : éliminé du chemin chaud (latence/mémoire), candidat secondaire caméra ou delegate
+
+Source : `ollama.com/library/inkling-2-mini` (Thinking Machines Lab, sorti le
+20/11/2026, Apache 2.0). Architecture `inkling2_loop`, 26,4 B totaux / ~3,4 B
+actifs bruts (~5,4 B effectifs : les 12 couches centrales bouclent 3× par
+token = 48 passes de couches), multimodal texte+vision, contexte natif 1 M
+(1 048 576), quant `nvfp4`, runner `mlx` dans Ollama `0.40.17`. Capacités
+déclarées : `completion`, `vision`, `tools`, `thinking` (niveaux `false`,
+`true`, `none`, `minimal`, `low`, `medium`, `high` [défaut], `xhigh`, `max`).
+
+**Banc comparatif mesuré le 21/11** sur ce Mac (M5 Max 64 Go, 0 connexion
+téléphone active) avec le chemin exact de `bot.py` (endpoint OpenAI
+`/v1/chat/completions`, `temperature: 0.2`, `reasoning_effort: "none"`, vrai
+prompt système FR + les 10 schémas d'outils des plugins, 7 requêtes courtes +
+tour long 12 206 chars ×3 + banc 18 cas outils/pièges). Tag dérivé
+`inkling-2-mini-ctx32k` (`PARAMETER num_ctx 32768`) vs titulaire
+`qwen3.6:35b-a3b-q4_K_M-ctx32k` :
+
+- **Thinking et discipline outils : sans faute.** `reasoning_effort: "none"`
+  est bien honoré (`0` chunk de raisonnement sur tous les essais, contrairement
+  à gemma4:26b et LFM2.5). Français naturel et concis (`tu`, sans markdown),
+  **18/18** au banc outils/pièges (`web_search` `type:"news"` sur l'actu,
+  `voir_la_meteo_d`, `mettre_un_minuteur`, `home_assistant`, `sonos_musique`,
+  `request_feature`, `0` appel sur les 4 pièges de culture générale/calcul).
+- **Éliminatoire n°1 — latence vocale (~3–4× plus lent que qwen).**
+  - TTFC court médian : **1,81 s** (1,36–2,21 s ; jusqu'à **4,51 s** sur
+    `sonos_musique`) contre **0,58 s** pour qwen (0,33–0,73 s ; max 0,90 s
+    sur les 18 cas outils).
+  - Contexte long (12 206 chars) : **7,20 s** au 1er tour (prefill froid),
+    **2,26 s** médian à chaud (2,17–2,26 s) contre **1,41 s** froid et
+    **0,04 s** à chaud pour qwen (prompt cache).
+  - Débit de décodage : **29–44 tok/s** (24 tok/s en prefill long) contre
+    ~55–106 tok/s pour qwen. Cause structurelle : le bouclage 3× des couches
+    centrales + absence du gain de latence sur cache de préfixe.
+- **Éliminatoire n°2 — empreinte résidente (`ollama ps`).** `33 Go` résidents
+  en runner `mlx` à `ctx32k` contre `23 Go` pour qwen (`llamacpp`) : **+10 Go**,
+  et son chargement évince qwen de la mémoire (56 Go cumulés sur 64 Go).
+- **Verdict : éliminé du chemin chaud (`bot.py`), `qwen3.6:35b-a3b-q4_K_M-ctx32k`
+  ré-épinglé (`Forever`).** Rôles secondaires possibles (hors latence vocale) :
+  piste **caméra/vision** (remplacer ou concurrencer `muse-glimmer` grâce à la
+  vision native) ou worker **`delegate()`** de fond (remplacer `nemotron`).
+  Les poids (~20 Go, tags `inkling-2-mini:latest` et `inkling-2-mini-ctx32k`)
+  restent sur disque pour décision de Fred (`ollama rm` si non gardé).
+
+## 2026-11-21 — Suite d'échange VoiceGate : barre `SHORT_WAKE_SIM` (0,40) pour l'activateur déjà lié
+
+Constat sur les sessions des 19–20/11 (`data/merlin.log`) : deux réponses
+directes de Fred à une question de clarification d'Olympia ont été rejetées
+en cours d'échange alors qu'il était déjà l'activateur et le meilleur profil :
+- 19/11 13:15:56 : `[Les deux. Bye, Harts.]` (2,4 s, 4 mots) — `meilleur profil fred (sim=0.42)`
+- 20/11 09:02:41 : `[Dans la cuisine.]` (1,9 s, 3 mots) — `meilleur profil fred (sim=0.41)`
+(Même motif le 28/09 : `[Arrête la musique.]`, `sim=0.38`.)
+
+Cause : `duration` inclut ~1 s de tampon VAD (pré-roll + `stop_secs=0.8`),
+donc une réponse brève à 3 mots (~0,9 s de parole utile) dépasse
+`VERIFY_MIN_SECS` (1,0 s) et `VERIFY_MIN_WORDS` (3) et subissait la barre
+pleine `SPEAKER_THRESHOLD` (0,45).
+
+- **Correctif (`voice_guard.py`)** : en cours d'échange (`activator` lié et
+  attentif), si le score contre l'activateur (ou l'ancre vive quand le nom
+  est identifié comme l'activateur ou ambigu) atteint `min(threshold,
+  SHORT_WAKE_SIM)` = **0,40**, le tour est accepté. La marge inter-profils
+  (`ATTRIB_MARGIN=0,15`) reste exigée pour identifier un nom, et **ni
+  l'ancre ni le profil stocké ne sont enrichis** sous `0,45` (pas de
+  pollution d'ancre).
+- **Vérifié** : `tools/test_voice_guard.py` (`test_mid_exchange_activator_leniency`
+  couvre acceptation `0.42` sans allonger `_anchor`/`_adapt`, rejet autre profil à
+  `0.42`, rejet inconnu `< 0.40`).
+- **Deux autres rejets notés cette semaine (inchangés)** : 19/11 12:42:21
+  faux stop brut `[CHUTE JOUE]` sur « Euh… joue… » dans les 3 s suivant l'éveil ;
+  20/11 09:03:35 `[Olympia.]` à `fred 0.33 / autre 0.21` avec musique en cours.
+
 ## 2026-11-21 — Latence TTS Kokoro : session ONNX partagée (`threads=16`), découpe 1re clause, exécution hors boucle
 
 Mesures en usage réel (`data/transcripts.db`, 9 tours via `tools/latency_report.py`) :

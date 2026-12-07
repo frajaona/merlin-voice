@@ -563,6 +563,57 @@ def test_ambiguous_attribution_drops():
     print("ok: attribution ambiguë -> drop (aucun nom posé), voix franche passe")
 
 
+def test_mid_exchange_activator_leniency():
+    """Suite d'échange (incidents 19–20/11/2026) : des réponses courtes à
+    3+ mots (« Dans la cuisine. », « Les deux... ») scoraient 0.41–0.42
+    sur fred (< 0.45) et tombaient alors que fred était déjà activateur.
+    La barre SHORT_WAKE_SIM (0.40) s'applique si le meilleur profil est
+    sans ambiguïté l'activateur — sans polluer l'ancre ni le profil."""
+    clock = FakeClock()
+    fred, wife, stranger = unit(1), unit(2), unit(3)
+    with tempfile.TemporaryDirectory() as tmp:
+        household = make_household(tmp)
+        household.finish_enrollment()
+        enroll_voice(household, "fred", fred, 100)
+        enroll_voice(household, "camille", wife, 200)
+        core = make_core(household, clock, threshold=0.45)
+
+        ok, why = core.evaluate("Olympia mets de la musique", near(fred, 1), 2.0)
+        assert ok and core.activator == "fred", why
+        anchor_len_before = len(core._anchor)
+        profile_count_before = household.people["fred"].count
+
+        # Build an embedding at sim ≈ 0.42 vs fred (orthogonal noise).
+        ortho = unit(99)
+        ortho = ortho - float(ortho @ fred) * fred
+        ortho /= np.linalg.norm(ortho)
+        borderline_fred = 0.42 * fred + np.sqrt(1 - 0.42**2) * ortho
+        borderline_fred = (borderline_fred / np.linalg.norm(borderline_fred)).astype(np.float32)
+
+        clock.t += 2
+        ok, why = core.evaluate("Dans la cuisine.", borderline_fred, 1.9)
+        assert ok and core.last_speaker == "fred", why
+        # Must NOT extend anchor or adapt profile below the full threshold.
+        assert len(core._anchor) == anchor_len_before
+        assert household.people["fred"].count == profile_count_before
+
+        # Another enrolled speaker at 0.42 is still rejected mid-exchange.
+        ortho_w = unit(98)
+        ortho_w = ortho_w - float(ortho_w @ wife) * wife
+        ortho_w /= np.linalg.norm(ortho_w)
+        borderline_wife = 0.42 * wife + np.sqrt(1 - 0.42**2) * ortho_w
+        borderline_wife = (borderline_wife / np.linalg.norm(borderline_wife)).astype(np.float32)
+        clock.t += 2
+        ok, why = core.evaluate("Mets dans le salon.", borderline_wife, 1.9)
+        assert not ok and "pas l'activateur" in why, why
+
+        # Stranger below SHORT_WAKE_SIM (0.40) is still rejected.
+        clock.t += 2
+        ok, why = core.evaluate("Quoi de neuf ?", near(stranger, 3), 2.0)
+        assert not ok and "pas l'activateur" in why, why
+    print("ok: mid-exchange activator leniency (0.40 <= sim < 0.45 passes without anchor/adapt)")
+
+
 def test_english_profile():
     """The `en` profile swaps the word lists; the French defaults are untouched."""
     import lang_profile
@@ -644,5 +695,6 @@ if __name__ == "__main__":
     test_topup_rolling_cap_and_stale_marker()
     test_adaptation_guards()
     test_ambiguous_attribution_drops()
+    test_mid_exchange_activator_leniency()
     test_english_profile()
     print("all voice_guard tests passed")

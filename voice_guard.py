@@ -793,12 +793,28 @@ class GateCore:
                 self.last_speaker = self.activator
                 return True, f"{self.activator} (court, non vérifié)"
             anchor_sim = self._anchor_sim(embedding)
-            is_activator = (known and name == self.activator) or (
+            # Mid-exchange continuation: the activator already passed the wake
+            # bar to open this exchange, so brief 3-word replies (~1.9s with
+            # ~1s of VAD padding) that score between SHORT_WAKE_SIM (0.40) and
+            # SPEAKER_THRESHOLD (0.45) are accepted when unambiguously matching
+            # the activator (or disambiguated by the live anchor) — without
+            # extending the anchor or adapting the stored profile.
+            cont_bar = min(self._threshold, SHORT_WAKE_SIM)
+            strict_activator = (known and name == self.activator) or (
                 anchor_sim is not None and anchor_sim >= self._threshold
             )
+            lenient_activator = (
+                (name == self.activator and sim is not None and sim >= cont_bar)
+                or (
+                    (name is None or name == self.activator)
+                    and anchor_sim is not None
+                    and anchor_sim >= cont_bar
+                )
+            )
+            is_activator = strict_activator or lenient_activator
             if is_activator or (self._family_mode and known):
                 who = name if (self._family_mode and known) else self.activator
-                if is_activator:
+                if strict_activator:
                     self._extend_anchor(embedding)
                     # Adapt on unmistakable matches — vs the stored profile,
                     # or vs this exchange's live anchor (same mic and room,
@@ -813,7 +829,7 @@ class GateCore:
                 self._touch_attention()
                 self.last_speaker = who
                 extra = f", ancre={anchor_sim:.2f}" if anchor_sim is not None else ""
-                return True, f"{who} (sim={sim:.2f}{extra})"
+                return True, f"{who} (sim={0.0 if sim is None else sim:.2f}{extra})"
             if wake and known:  # someone else takes the mic
                 self._bind(name, embedding)
                 self._adapt(name, sim, embedding)

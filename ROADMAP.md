@@ -347,6 +347,13 @@ Suivi des améliorations progressives. Mis à jour à chaque session de travail.
   `tools/test_latency_metrics.py`. **Pas encore vérifié en session réelle**
   (téléphone connecté au moment du déploiement — redémarrage reporté).
   Voir `docs/DECISIONS.md` 2026-10-28.
+- **2026-11-21** — **Suite d'échange VoiceGate (`voice_guard.py`)** :
+  acceptation de la suite d'échange par l'activateur déjà lié dès
+  `SHORT_WAKE_SIM` (0,40 au lieu de 0,45) sans allonger l'ancre ni adapter
+  le profil sous 0,45. Corrige le rejet des réponses courtes à 3–4 mots
+  (« Dans la cuisine. », « Les deux… ») qui dépassaient `VERIFY_MIN_SECS`
+  via le tampon VAD (~1 s). Test : `tools/test_voice_guard.py`. Voir
+  `docs/DECISIONS.md` 2026-11-21.
 - **2026-11-21** — **Latence TTS Kokoro (`tts_tuning.py`, `bot.py`)** :
   préchargement/partage d'une session ONNX CPU (`MERLIN_KOKORO_THREADS=16`,
   `inter=1` : 882 ms → 679 ms sur 140 chars, CoreML écarté à 923–948 ms),
@@ -556,6 +563,13 @@ Vérifié le 14/08 : ces points de la revue sont toujours ouverts.
   désactivable (ni `reasoning_effort`, ni `think:false`), 0,8 s médian et
   jusqu'à 2,2 s en contexte long contre 0,2 à 0,3 s pour qwen, plus un
   « c'est fait » sans appel d'outil. Voir `docs/DECISIONS.md` 2026-10-21.
+- ~~Challenger Inkling 2 Mini (`inkling-2-mini`)~~ **éliminé 21/11** du chemin
+  chaud : `reasoning_effort:"none"` fonctionne (0 chunk de pensée) et score
+  outils **18/18** en français, mais TTFC médian 1,81 s court / 2,26 s
+  long (7,20 s au 1er prefill long, jusqu'à 4,51 s en outil) contre
+  0,58 s / 0,04 s (1,41 s froid) pour qwen, et **33 Go** résidents en
+  runner MLX (évince qwen). Poids gardés provisoirement sur disque comme
+  piste caméra/vision ou `delegate()`. Voir `docs/DECISIONS.md` 2026-11-21.
 - ~~Modèle Apple on-device (AFM 3 Core Advanced, CLI `fm`)~~ **écarté
   26/10** (analyse de l'article airealist.ai, rien de mesuré : `sudo fm
   license` accepté, mais modèle inéligible sur ce Mac : langue système
