@@ -23,13 +23,13 @@ SCHEMA = FunctionSchema(
     description=(
         "Active un nouvel outil fabriqué par l'atelier et en attente d'approbation. "
         "N'appelle cet outil QUE si l'utilisateur confirme explicitement l'activation "
-        "(par exemple « active-le », « oui, active le minuteur »). Avant de demander "
+        "(par exemple « active-le », « oui, active la liste de courses »). Avant de demander "
         "confirmation, décris brièvement ce que fait l'outil."
     ),
     properties={
         "slug": {
             "type": "string",
-            "description": "L'identifiant de l'outil à activer (ex : mettre_un_minuteur).",
+            "description": "L'identifiant de l'outil à activer (ex : liste_de_courses).",
         },
     },
     required=["slug"],

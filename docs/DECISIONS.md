@@ -2594,3 +2594,43 @@ fois pendant que Bonsai génère en continu (400 tokens par boucle) :
   Pour le mode débat, les deux modèles parlent à tour de rôle, donc ça ne
   pose pas de problème. Rien n'est implémenté.
 
+## 2026-12-07 — Qwen4-35B-A3B (Ollama `q4_K_M-ctx32k` vs `LiteRT-LM` Metal) : qualifié sous Ollama mais dominé en latence par `qwen3.6`, `LiteRT-LM` écarté
+
+Sources testées (sortie Qwen 4 du 04/12, Apache 2.0, M5 Max 64 Go, `connections: 0`) :
+1. **Ollama `0.40.21`** (`llamacpp`) : `qwen4:35b-a3b-q4_K_M` (37 Go disque, archi `qwen4exp`, 56,4 B totaux = décodeur MoE 35B/A3.8B + table n-gram Engram ~20,5 B en `mmap` + projecteur vision 447 M + `draft_num_predict: 4`), testé via le tag dérivé `qwen4:35b-a3b-q4_K_M-ctx32k` (`PARAMETER num_ctx 32768`).
+2. **LiteRT-LM `0.21.0.dev20261206`** (`litert-lm-nightly`, blog `litert-community/qwen4-in-litertlm`) : `litert-community/Qwen4-35B-A3B` (`qwen4-35b-a3b.litertlm`, 27,4 GiB / 29,4 Go, `litert-lm serve` sur `:9379/v1` avec `backend: "gpu"` [Metal / ML Drift], `vision_backend: "gpu"`, `max_num_tokens: 32768`, `thinking: false`, `cache: "disk"`). `litert-lm describe` indique `Speculative Decoding: NO` dans ce paquet `.litertlm` et `Text Default Backend: CPU` (`config.json` indispensable).
+
+Même protocole sur les trois cibles (`tools/bench_llm/bench.py` + sonde OpenAI multi-tours 6 tours + 9 cas outils/pièges maison FR + 10 cas mode anglais apprenant/Franglais STT, `temperature: 0.2`, `reasoning_effort: "none"`) :
+
+| | `qwen3.6:35b-a3b-ctx32k` (Ollama) | `qwen4:35b-a3b-ctx32k` (Ollama) | `Qwen4-35B-A3B` (`litert-lm serve`) |
+|---|---|---|---|
+| Disque / Mémoire résidente | 23 Go / **23 Go** (`100% GPU`) | 37 Go / **21–22 Go** (`100% GPU`) | 29,4 Go / **~18,8 Go** RSS (+ buffers Metal) |
+| Fuite thinking (`reasoning_effort:"none"`) | **0 chunk** | **0 chunk** | **0 chunk** |
+| TTFT court (préfixe système+outils en cache) | **0,023 s** | **0,025 s** | **0,94 s** *(pas de cache de préfixe)* |
+| TTFT préfixe froid (système + 10 outils, résident) | 0,47 s (tour 1 : 0,29 s) | **0,42 s** (tour 1 : 0,33 s) | 0,96–0,99 s (init Metal 1er appel : 25 s) |
+| TTFT multi-tours à chaud (tours 2–6 linéaires) | **0,080 s** | 0,131 s | 0,152 s |
+| TTFT appel d'outil (médiane 18 cas) | **0,68 s** | 0,82 s | 1,49 s *(préfixe non caché)* |
+| Contexte long (~10 k chars) à froid | **1,29 s** | 2,40–2,46 s | 2,17 s |
+| Contexte long (~10 k chars) suite chaude / replay | **0,09 s / 0,03 s** | 0,11 s / **0,03 s** | 0,17 s / **2,00 s** *(miss si non-linéaire)* |
+| Décodage (médiane) | **141 tok/s** | 81–82 tok/s | 96 tok/s |
+| Outils web/météo FR (18 cas / `news` strict) | **18/18** (`voir_la_meteo_d` 3/3) | **18/18** (`voir_la_meteo_d` 1/3, `web_search` 2/3) | **18/18** (`voir_la_meteo_d` 3/3) |
+| Outil parasite sur latence sans outil | 0/18 | 0/18 | 0/18 |
+| Maison + pièges FR (9 cas) | 8/9 *(minuteur → `request_feature`)* | **9/9** | 8/9 *(minuteur → `request_feature`)* |
+| Anglais apprenant + Franglais STT (10 cas) | **10/10** | 9/10 *(minuteur → `request_feature`)* | 7/10 *(« made AO » → météo OK, 3 minuteurs → `request_feature`/refus)* |
+
+- **Ce que Qwen 4 apporte réellement :**
+  - **Empreinte VRAM active réduite (21–22 Go vs 23 Go sous Ollama)** malgré 56,4 B de paramètres totaux et la vision embarquée : la table Engram (~20,5 B) reste mappée (`mmap`) depuis le SSD sans gonfler le GPU, et l'attention hybride 3:1 (30 Gated DeltaNet + 10 Qwen Sparse Attention) allège le KV cache. Rechargement complet depuis le SSD mesuré à ~5,6 s (intercepté quand `com.merlin.monitor` a ré-épinglé `qwen3.6` à la frontière des 5 min).
+  - **Ton conversationnel FR et compréhension STT dégradé** : répond naturellement une recette de crumble aux pommes là où `qwen3.6` refuse parfois (« *Je ne sais pas encore chercher des idées de recettes…* »), et retrouve l'intention météo sur « *What is the made AO tomorrow in La Rochelle?* » → `voir_la_meteo_d(La Rochelle)`.
+- **Pourquoi `qwen3.6` garde le chemin chaud vocal :**
+  1. **Prefill long à froid ×1,7 à ×1,9 plus rapide** (**1,29 s** contre **2,17–2,46 s**) et **décodage ×1,5 à ×1,7 plus rapide** (**141 tok/s** contre **81–96 tok/s**), ce qui donne ~140 ms d'avance sur chaque génération JSON d'appel d'outil (**0,68 s vs 0,82 s**, cumulatif sur les tours Sonos/météo en 2–3 passes).
+  2. **Fuite de caractères chinois en français (bloquant TTS sans filtre)** : sur « *Combien font dix-sept fois vingt-trois ?* », `Qwen4-35B-A3B` répond « *Dix-sept fois vingt-trois, ça fait trois cent九十-un.* » aussi bien sous Ollama que sous LiteRT-LM (défaut des poids de base sur l'arithmétique française ; `ff_siwis` dans Kokoro avale ou écorche les sinogrammes).
+- **Pourquoi `LiteRT-LM` (`litert-lm serve`) est écarté comme runtime serveur :**
+  - Lecture du code (`litert_lm_cli/commands/serve/util.py`) confirmée par la mesure : le serveur repose sur `http.server.HTTPServer` (mono-thread bloquant) et **ne possède pas de cache de préfixe**. Il ne conserve qu'UNE seule conversation active (`conversation_cache_key` comparant toute la liste `messages[:-1]`). Conséquence : les suites linéaires d'une même session tombent bien à **0,15 s** (`Conversation cache hit`), mais chaque tour 1 d'une nouvelle session WebRTC, chaque coupe de `HistoryTrimmer` ou la moindre requête concurrente (dashboard + téléphone) détruit la conversation en cache et repaye **0,95–1,0 s** de prefill système+outils (contre **0,023–0,025 s** sur le cache de préfixe `llamacpp` d'Ollama). De plus, le paquet `.litertlm` actuel n'embarque pas la tête MTP (`Speculative Decoding: NO`) et imposerait un daemon `launchd` + un check monitor dédiés.
+- **Bug collatéral découvert et corrigé le jour même (`plugins/request_feature.py`, `build_skill.py`, `approve_skill.py`) :**
+  - Les seuls échecs d'outils maison/anglais sur les trois bancs venaient tous de `mettre_un_minuteur` détourné vers `request_feature` (ou d'un refus « *I don't have a timer tool yet* »). Cause trouvée dans `plugins/request_feature.py` (lignes 19–28, ainsi que les exemples de `build_skill.py` et `approve_skill.py`) : écrits avant les plugins maison, leurs `SCHEMA` citaient littéralement *« (contrôler la maison, mettre un minuteur, jouer de la musique, gérer un agenda...) »* et *« (ex : 'mettre un minuteur') »* comme exemples d'actions qu'Olympia ne savait PAS encore faire.
+  - **Correctif appliqué** : exemples remplacés par des capacités réellement absentes (`gérer une liste de courses`, `envoyer un e-mail`, `consulter un agenda`, `prendre une note`) + règle explicite de ne jamais appeler `request_feature` si un outil existant couvre déjà l'action. Re-mesuré aussitôt sur `qwen3.6:35b-a3b-q4_K_M-ctx32k` : **9/9** maison + pièges FR (8/9 avant) et **10/10** anglais apprenant/Franglais STT (dont « *What is the made AO tomorrow in La Rochelle?* » → `voir_la_meteo_d`). Chargé automatiquement par `load_plugins()` dès la prochaine session WebRTC sans redémarrer le bot.
+- **Décision :** **`qwen3.6:35b-a3b-q4_K_M-ctx32k` reste le titulaire épinglé (`Forever`)**, `litert-lm serve` est arrêté. `qwen4:35b-a3b-q4_K_M-ctx32k` devient le meilleur candidat de réserve si une fonctionnalité **vision/caméra** locale est ajoutée (un seul modèle résident à 21–22 Go au lieu de charger un second VLM, sous réserve d'un strip regex CJK avant Kokoro). Les poids téléchargés restent sur disque pour décision de Fred ; nettoyage si non conservés :
+  - Ollama (~37 Go) : `ollama rm qwen4:35b-a3b-q4_K_M qwen4:35b-a3b-q4_K_M-ctx32k`
+  - LiteRT-LM (~29,4 Go + binaire) : `~/.local/bin/litert-lm delete qwen4-35b-a3b` (et `uv tool uninstall litert-lm-nightly`).
+
+

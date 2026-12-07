@@ -362,6 +362,17 @@ Suivi des améliorations progressives. Mis à jour à chaque session de travail.
   première clause au lieu de 786–893 ms sur la phrase entière), et phonémisation +
   trim + synthèse hors boucle asyncio (`FastKokoroTTSService`). Tests :
   `tools/test_tts_tuning.py`. Voir `docs/DECISIONS.md` 2026-11-21.
+- **2026-12-07** — **Schémas d'outils de l'atelier nettoyés (`plugins/request_feature.py`,
+  `plugins/build_skill.py`, `plugins/approve_skill.py`)** : leurs descriptions
+  citaient encore « mettre un minuteur », « contrôler la maison » et « jouer de
+  la musique » comme exemples de capacités manquantes/en attente (reliquat
+  d'avant les plugins maison), ce qui détournait parfois `mettre_un_minuteur`
+  vers `request_feature` (trouvé pendant le banc `Qwen4-35B-A3B`). Remplacés par
+  des capacités réellement absentes (`liste de courses`, `e-mail`, `agenda`,
+  `note`) + garde explicite de ne jamais appeler `request_feature` quand un
+  outil existant couvre la demande. Vérifié sur `qwen3.6` : **9/9** outils/pièges
+  maison FR et **10/10** outils/pièges mode anglais apprenant (rechargé à chaud
+  sans restart du bot via `load_plugins()`). Voir `docs/DECISIONS.md` 2026-12-07.
 
 ## À faire (par ordre de valeur estimée)
 
@@ -583,6 +594,25 @@ Vérifié le 14/08 : ces points de la revue sont toujours ouverts.
   pour 6,8 k tokens contre 1,5 s), 12–13 Go en service, pas d'Ollama et un
   loader MLX maison. Bench rejouable : `tools/bench_llm/` (protocole 18 cas
   reconstruit). Voir `docs/DECISIONS.md` 2026-11-25.
+- ~~Challenger Qwen4-35B-A3B (`qwen4:35b-a3b-q4_K_M-ctx32k` Ollama +
+  `litert-community/Qwen4-35B-A3B` via `litert-lm serve`)~~ **mesuré 07/12,
+  `qwen3.6` conservé sur le chemin chaud** : `reasoning_effort:"none"` honoré
+  des deux côtés (0 chunk), outils FR 18/18, et sous Ollama empreinte GPU
+  inférieure à `qwen3.6` (**21–22 Go** vs 23 Go grâce au `mmap` de la table
+  Engram 20,5 B) avec le même TTFT court à chaud (**0,025 s** vs 0,023 s) ;
+  mais décodage plus lent (**81 tok/s** Ollama / **96 tok/s** LiteRT-LM vs
+  **141 tok/s** `qwen3.6`), prefill 10 k à froid presque 2× plus lent
+  (**2,40–2,46 s** / **2,17 s** vs **1,29 s**), +140 ms sur les appels
+  d'outils, et fuite de sinogrammes en français (« *trois cent九十-un* »)
+  gênante pour Kokoro. `litert-lm serve` écarté comme runtime (`HTTPServer`
+  mono-thread sans cache de préfixe inter-sessions → **0,95 s** au tour 1 /
+  après `HistoryTrimmer`, pas de MTP dans le `.litertlm`). Gardé en réserve
+  pour une éventuelle piste vision/caméra ; poids laissés sur disque au choix
+  de Fred. **Bug collatéral corrigé dans la foulée** : exemples obsolètes
+  (« mettre un minuteur », « contrôler la maison », « jouer de la musique »)
+  retirés des schémas `request_feature` / `build_skill` / `approve_skill`
+  (maison FR 8/9 → **9/9**, EN apprenant **10/10**). Voir `docs/DECISIONS.md`
+  2026-12-07.
 - ~~Ops : l'auto-update d'Ollama.app décharge le qwen épinglé~~ **fait
   21/10** : `ops/check-ai-stack.sh` ré-épingle (alerte seulement si ça
   échoue). Voir `docs/DECISIONS.md` 2026-10-21.

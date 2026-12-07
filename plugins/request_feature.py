@@ -17,15 +17,17 @@ REQUESTS_FILE = Path(__file__).resolve().parent.parent / "data" / "feature-reque
 SCHEMA = FunctionSchema(
     name="request_feature",
     description=(
-        "À appeler quand l'utilisateur demande une action que tu ne sais pas encore "
-        "faire (contrôler la maison, mettre un minuteur, jouer de la musique, gérer "
-        "un agenda...). Enregistre la demande pour qu'un nouvel outil soit développé. "
-        "N'annonce jamais une action comme effectuée sans outil pour la faire réellement."
+        "À appeler UNIQUEMENT quand l'utilisateur demande une action qu'aucun outil "
+        "existant ne permet encore de faire (gérer une liste de courses, envoyer un "
+        "e-mail, consulter un agenda, prendre une note...). Ne l'appelle jamais si "
+        "un outil disponible couvre déjà la demande. Enregistre la demande pour qu'un "
+        "nouvel outil soit développé. N'annonce jamais une action comme effectuée "
+        "sans outil pour la faire réellement."
     ),
     properties={
         "capability": {
             "type": "string",
-            "description": "La capacité manquante, en une phrase (ex : 'mettre un minuteur').",
+            "description": "La capacité manquante, en une phrase (ex : 'gérer une liste de courses').",
         },
         "user_request": {
             "type": "string",
