@@ -1,5 +1,5 @@
 #!/bin/bash
-# Merlin stack health check — current stack: ollama serve (Ollama.app) + bot.py :7860.
+# Merlin stack health check — current stack: oMLX (com.merlin.omlx :8000) + bot.py :7860.
 # Run every 5 min by com.merlin.monitor (ops/launchd/); on ok<->fail transition
 # notifies via notify.py — Telegram puis iMessage (best-effort, silent if data/notify.json absent).
 # Manual run: bash ~/scripts/check-ai-stack.sh (wrapper to this file).
@@ -10,26 +10,23 @@ PASS=0; FAIL=0; DETAIL=""
 ok()   { echo "ok $1"; PASS=$((PASS+1)); }
 fail() { echo "FAIL $1"; DETAIL+="$1, "; FAIL=$((FAIL+1)); }
 
-curl -sf --max-time 5 http://localhost:11434/api/version >/dev/null \
-  && ok "Ollama :11434" || fail "Ollama :11434"
-# The LLM must stay pinned in memory (_preload_llm, keep_alive:-1 — cold start
-# fix du 2026-08-15) : un /api/ps vide = 6-7 s de rechargement au premier tour.
-# Tag EXACT (= LLM_MODEL de bot.py) : un grep "qwen" trop lâche répondait ok
-# quand seul le tag de base 262k était chargé (incident Hermes du 2026-08-21).
-PINNED_TAG="qwen3.6:35b-a3b-q4_K_M-ctx32k"
-pinned() { curl -sf --max-time 5 http://localhost:11434/api/ps | grep -q "\"$PINNED_TAG\""; }
-# Auto-réparation (2026-10-21) : l'auto-update d'Ollama.app redémarre le
-# serveur et décharge le modèle, or bot.py n'épingle qu'à son démarrage. On
-# ré-épingle avec le même appel que _preload_llm (endpoint NATIF : l'OpenAI-compat
-# traduit mal keep_alive -1), puis on re-vérifie. Alerte seulement si ça échoue.
+OMLX_URL="${MERLIN_OMLX_URL:-http://127.0.0.1:8000}"
+PINNED_MODEL="${LLM_MODEL:-Qwen4-35B-A3B-oQ4e-mtp}"
+curl -sf --max-time 5 "$OMLX_URL/health" >/dev/null \
+  && ok "oMLX :8000" || fail "oMLX :8000"
+# Le modèle doit rester résident en mémoire (is_pinned:true dans
+# ~/.omlx/model_settings.json) : un /api/status sans le modèle = rechargement
+# de ~5 s au premier tour. Auto-réparation par ping 1 token si absent.
+pinned() { curl -sf --max-time 5 "$OMLX_URL/api/status" | grep -q "\"$PINNED_MODEL\""; }
 if pinned; then
-  ok "LLM épinglé ($PINNED_TAG)"
-elif curl -sf --max-time 120 http://localhost:11434/api/generate \
-       -d "{\"model\":\"$PINNED_TAG\",\"keep_alive\":-1}" >/dev/null && pinned; then
-  echo "$(date '+%F %T') LLM absent de /api/ps -> ré-épinglé"
-  ok "LLM ré-épinglé ($PINNED_TAG)"
+  ok "LLM épinglé ($PINNED_MODEL)"
+elif curl -sf --max-time 120 "$OMLX_URL/v1/chat/completions" \
+       -H "Content-Type: application/json" \
+       -d "{\"model\":\"$PINNED_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"ok\"}],\"max_tokens\":1,\"reasoning_effort\":\"none\"}" >/dev/null && pinned; then
+  echo "$(date '+%F %T') LLM absent de /api/status -> rechargé"
+  ok "LLM rechargé ($PINNED_MODEL)"
 else
-  fail "LLM épinglé"
+  fail "LLM épinglé ($PINNED_MODEL)"
 fi
 curl -skf --max-time 5 https://localhost:7860/ >/dev/null \
   && ok "Bot :7860" || fail "Bot :7860"

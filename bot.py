@@ -1,6 +1,6 @@
 """
 Merlin Voice — conversational voice AI pipeline
-Pipecat + MLX Whisper + local LLM (Ollama direct, Hermes via env override) + Kokoro TTS
+Pipecat + MLX Whisper + local LLM (oMLX direct, Ollama/other via env override) + Kokoro TTS
 
 Public-use hardening lives in voice_guard.py: speaker verification (only the
 owner's voice is answered), attention gating (wake word "Olympia" + follow-up
@@ -148,17 +148,16 @@ async def _paced_recv(self):
 
 _webrtc_transport_module.RawAudioTrack.recv = _paced_recv
 
-# LLM backend — direct Ollama by default (lowest latency in the voice hot path).
-# To route through Hermes instead, set:
-#   LLM_BASE_URL=http://127.0.0.1:8642/v1  LLM_MODEL=default  LLM_API_KEY=<hermes key>  LLM_REASONING_EFFORT=
-LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
-# -ctx32k = same weights with num_ctx 32768 baked in (Modelfile). The bare tag
-# loads with a 262144-token KV cache (~28 GB resident); 32K loads at ~23 GB for
-# identical TTFT (measured 2026-08-15, tools/bench_longctx.py). 32K ≫ any voice
-# session once the history is trimmed (MERLIN_MAX_HISTORY_MSGS below).
-LLM_MODEL = os.getenv("LLM_MODEL", "qwen3.6:35b-a3b-q4_K_M-ctx32k")
-LLM_API_KEY = os.getenv("LLM_API_KEY", "ollama")
-# Qwen3 thinking mode adds 15-50s of silent reasoning before the first spoken
+# LLM backend — local oMLX (Apple Silicon MLX, paged prefix cache + Lightning
+# MTP + PLE SSD offload + Multilingual-Fix lm_head LoRA; measured 2026-12-15,
+# docs/DECISIONS.md). To fall back to Ollama instead, set:
+#   LLM_BASE_URL=http://127.0.0.1:11434/v1  LLM_MODEL=qwen3.6:35b-a3b-q4_K_M-ctx32k  LLM_API_KEY=ollama
+LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://127.0.0.1:8000/v1")
+# Model settings (is_pinned, qwen4_ple_ssd_offload, mtp_enabled, lora_adapter,
+# trust_remote_code) live in ~/.omlx/model_settings.json (~21.4 GB resident).
+LLM_MODEL = os.getenv("LLM_MODEL", "Qwen4-35B-A3B-oQ4e-mtp")
+LLM_API_KEY = os.getenv("LLM_API_KEY", "omlx")
+# Qwen thinking mode adds 15-50s of silent reasoning before the first spoken
 # token — must stay off in the voice hot path. Empty string = don't send.
 LLM_REASONING_EFFORT = os.getenv("LLM_REASONING_EFFORT", "none")
 # Low temperature is a tool-call reliability requirement, not a style choice:
@@ -652,23 +651,55 @@ async def run_bot(webrtc_connection: SmallWebRTCConnection, lang: str = "fr"):
 
 
 def _preload_llm():
-    """Pin the model in Ollama's memory (keep_alive -1) so no turn ever pays
-    the 6-20s idle-eviction reload. Ollama-only: the OpenAI-compat endpoint
-    mishandles keep_alive:-1 (yields a 2h TTL), the native one is correct.
-    No-op for non-Ollama backends (Hermes via LLM_BASE_URL override)."""
-    if ":11434" not in LLM_BASE_URL:
-        return
+    """Ensure the LLM is loaded and resident so the first voice turn never pays
+    a cold weight load. Supports Ollama (:11434, native keep_alive:-1) and oMLX
+    (default :8000 — normally preloaded at boot via is_pinned:true, checked via
+    /api/status with a 1-token fallback ping if absent)."""
     import json as _json
     import urllib.request
-    native = LLM_BASE_URL.rsplit("/v1", 1)[0] + "/api/generate"
+
+    root = LLM_BASE_URL.rsplit("/v1", 1)[0]
+    if ":11434" in LLM_BASE_URL:
+        try:
+            req = urllib.request.Request(
+                root + "/api/generate",
+                data=_json.dumps({"model": LLM_MODEL, "keep_alive": -1}).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            urllib.request.urlopen(req, timeout=120).read()
+            logger.info(f"LLM preloaded and pinned in Ollama: {LLM_MODEL}")
+        except Exception as e:
+            logger.warning(f"LLM preload failed (first turn will pay the load): {e}")
+        return
+
     try:
+        with urllib.request.urlopen(root + "/api/status", timeout=5) as resp:
+            status = _json.loads(resp.read())
+        loaded = status.get("loaded_models") or []
+        if LLM_MODEL in loaded:
+            logger.info(f"LLM already resident in oMLX: {LLM_MODEL}")
+            return
+    except Exception:
+        pass
+
+    try:
+        payload = {
+            "model": LLM_MODEL,
+            "messages": [{"role": "user", "content": "ok"}],
+            "max_tokens": 1,
+        }
+        if LLM_REASONING_EFFORT:
+            payload["reasoning_effort"] = LLM_REASONING_EFFORT
         req = urllib.request.Request(
-            native,
-            data=_json.dumps({"model": LLM_MODEL, "keep_alive": -1}).encode(),
-            headers={"Content-Type": "application/json"},
+            LLM_BASE_URL.rstrip("/") + "/chat/completions",
+            data=_json.dumps(payload).encode(),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {LLM_API_KEY}",
+            },
         )
         urllib.request.urlopen(req, timeout=120).read()
-        logger.info(f"LLM preloaded and pinned in memory: {LLM_MODEL}")
+        logger.info(f"LLM preloaded in memory: {LLM_MODEL}")
     except Exception as e:
         logger.warning(f"LLM preload failed (first turn will pay the load): {e}")
 

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.merlin.omlx</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Applications/oMLX.app/Contents/MacOS/omlx-cli</string>
+    <string>serve</string>
+    <string>--model-dir</string><string>/Users/fred/.omlx/models</string>
+    <string>--base-path</string><string>/Users/fred/.omlx</string>
+    <string>--host</string><string>127.0.0.1</string>
+    <string>--port</string><string>8000</string>
+    <string>--hot-cache-max-size</string><string>4GB</string>
+    <string>--paged-ssd-cache-dir</string><string>/Users/fred/.omlx/cache</string>
+    <string>--headless</string>
+    <string>--no-hf-cache</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/fred/.omlx</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>OMLX_SUPERVISED</key><string>launchd</string>
+  </dict>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>15</integer>
+  <key>StandardOutPath</key><string>/tmp/merlin-omlx.log</string>
+  <key>StandardErrorPath</key><string>/tmp/merlin-omlx.log</string>
+</dict>
+</plist>

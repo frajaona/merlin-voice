@@ -1,8 +1,8 @@
 # Merlin Voice
 
 Local French voice assistant: Pipecat pipeline (WebRTC ← phone browser) →
-Silero VAD → MLX Whisper (fp16 turbo) → Ollama (qwen, `reasoning_effort:"none"`)
-→ Kokoro TTS. Public-use hardening in `voice_guard.py` (household speaker gate,
+Silero VAD → MLX Whisper (fp16 turbo) → oMLX (`Qwen4-35B-A3B-oQ4e-mtp` + MTP +
+`Multilingual-Fix-LoRA-MLX`, `reasoning_effort:"none"`) → Kokoro TTS. Public-use hardening in `voice_guard.py` (household speaker gate,
 attention gate with activator binding, wake word "Olympia" (was "Merlin"
 until 2026-09-06), stop phrase "Olympia chut/stop" → privacy
 hold) and `wake_word.py` (raw-audio wake-word + stop-phrase engines). Tool
@@ -34,14 +34,20 @@ the English one. Plugins speak via `lang_profile.phrase(key, params.llm)`.
 
 ## Ops
 
-- Run: launchd owns the bot since 2026-08-18 — `com.merlin.bot` (KeepAlive,
-  démarre au login, relance sur crash ; voir `ops/README.md`). Manual dev run
-  (`venv/bin/python bot.py`, HTTPS :7860, cert.pem/key.pem) requires
-  `launchctl bootout gui/$(id -u)/com.merlin.bot` first, else the port is held.
+- Run: launchd owns the bot (`com.merlin.bot`, KeepAlive, démarre au login,
+  relance sur crash) and the LLM server (`com.merlin.omlx` :8000,
+  `/Applications/oMLX.app/Contents/MacOS/omlx-cli serve --headless`,
+  `Qwen4-35B-A3B-oQ4e-mtp` épinglé via `~/.omlx/model_settings.json` ; voir
+  `ops/README.md`). Manual dev run (`venv/bin/python bot.py`, HTTPS :7860,
+  cert.pem/key.pem) requires `launchctl bootout gui/$(id -u)/com.merlin.bot`
+  first, else the port is held.
 - Monitor: `com.merlin.monitor` runs `ops/check-ai-stack.sh` every 5 min
-  (Ollama, modèle épinglé, bot) and iMessages on ok↔fail transitions.
-  If qwen is missing from `/api/ps` it re-pins it itself and only alerts
-  when that fails. Ollama.app auto-updates and drops the model.
+  (oMLX :8000, modèle épinglé dans `/api/status`, bot :7860, HA, workers) and
+  notifies via Telegram (fallback iMessage) on ok↔fail transitions. If the
+  model is missing from `/api/status` it reloads it via a 1-token ping and
+  only alerts when that fails. Rollback vers Ollama (`qwen3.6` conservé
+  déchargé sur disque) possible par env `LLM_BASE_URL=http://127.0.0.1:11434/v1`
+  + `LLM_MODEL=qwen3.6:35b-a3b-q4_K_M-ctx32k`.
 - Dashboard: `https://<host>:7860/` (vanilla JS, RTVI sur le data channel).
   Auth : Bearer token (`data/auth-token` ou `MERLIN_TOKEN`) exigé sur
   `/api/offer`, `/api/workshop*` et `/api/stop` (`dashboard_api.py`).

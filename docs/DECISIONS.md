@@ -2633,4 +2633,59 @@ Même protocole sur les trois cibles (`tools/bench_llm/bench.py` + sonde OpenAI 
   - Ollama (~37 Go) : `ollama rm qwen4:35b-a3b-q4_K_M qwen4:35b-a3b-q4_K_M-ctx32k`
   - LiteRT-LM (~29,4 Go + binaire) : `~/.local/bin/litert-lm delete qwen4-35b-a3b` (et `uv tool uninstall litert-lm-nightly`).
 
+## 2026-12-15 — `RightNowAI/duplex-v0` : écarté (CUDA/vLLM ~65–75 Go VRAM, anglais seul, raisonnement ~9 s ; analyse, rien de mesuré)
+
+Source : carte HF `RightNowAI/duplex-v0` (Apache 2.0, preview full-duplex speech-to-speech avec raisonnement), lue le 15/12.
+
+- **Ce que c'est** : pas un modèle autonome léger, mais un assemblage autour de **`stepfun-ai/Step-Audio-R1.1` (~33 B)** + décodeur audio **`Step-Audio2`** servis via l'image Docker **vLLM (CUDA)** de StepFun, auxquels RightNow ajoute deux petits checkpoints entraînés maison (safetensors) :
+  - **Streaming Audio Encoder** (`38,7 M` params)
+  - **Turn Controller** (`89,0 M` params) — détection de fin de tour et distinction backchannels (*« mm-hm »*) vs vraie interruption/barge-in (arrêt annoncé en ~240 ms).
+  - Interface WebSocket (entrée 16 kHz par trames de 80 ms, sortie 24 kHz + transcriptions).
+- **Verdict : écarté (ni boucle principale, ni « mode débat » local sur ce Mac).**
+  - **Matériel / runtime incompatibles** : dépendance CUDA + image vLLM StepFun et **~65–75 Go de VRAM** en configuration native (1 appelant concurrent par GPU) — ne tourne ni en MLX/Apple Silicon, ni dans les 64 Go du M5 Max à côté de `qwen3.6` (23 Go).
+  - **Langue** : preview entraînée et évaluée **anglais + locuteurs synthétiques uniquement**.
+  - **Profil de latence** : amorce/filler en ~1,0 s médian, mais **~9 s** de silence/raisonnement avant la réponse complète — à l'opposé du chemin chaud `reasoning_effort: "none"`.
+  - **Architecture** : mêmes incompatibilités structurelles déjà actées pour le speech-to-speech (`voice_guard` calibré sur Whisper, appels d'outils FR non couverts ; voir entrée `2026-11-13` sur LFM3-Audio-2B).
+- **Seule brique éventuellement inspirante** : le duo léger **Turn Controller 89 M + Streaming Audio Encoder 38,7 M** (Apache 2.0) comme référence d'architecture pour la détection sémantique de fin de tour / backchannel vs barge-in — non réutilisable tel quel en français (entraîné anglais/synthétique).
+- **Rien d'implémenté, rien de téléchargé, rien de mesuré.**
+
+## 2026-12-15 — Qwen4-35B-A3B ré-évalué via `oMLX 0.8.6rc2` (`oQ4e-mtp` + `Multilingual-Fix-LoRA-MLX`) : les deux blocages du 07/12 sont levés
+
+Suite à la cartographie communauté Qwen4 de `@shuenrui` (09/12), deux pistes ont été mesurées sur le M5 Max 64 Go (`connections: 0`, même protocole FR `tools/bench_llm` + 9 cas maison/pièges FR + 10 cas anglais apprenant/Franglais STT + 10 cas de stress arithmétique/Hanzi FR, `temperature: 0.2`, `reasoning_effort: "none"`) :
+
+1. **Ollama `0.40.21` — tuning `draft_num_predict` sur `qwen4:35b-a3b-q4_K_M-ctx32k`** (`presence_penalty` déjà à `0` dans le modèle, donc le conseil `presence_penalty: 0` ne suffit pas contre les fuites CJK) :
+   - `draft_num_predict: 4` (défaut) : **83,1 tok/s**, prefill 10 k froid **2,34 s**, fuite `trois cent九十-un` présente.
+   - `draft_num_predict: 3` : **92,0 tok/s** (+10,7 %), prefill 10 k froid **2,34 s**, fuite `九十` présente.
+   - `draft_num_predict: 2` : **93,5 tok/s** (+12,5 %), prefill 10 k froid **2,61 s**, fuite `九十` présente.
+   - Constat : gain réel (+12,5 %) mais toujours loin de `qwen3.6` (141 tok/s / 1,29 s) et fuite CJK non corrigée. (Note : Ollama propose désormais `qwen4:35b-a3b-dflash2-nvfp4` depuis le 12/12, non tiré car sans LoRA multilingual-fix et le runner MLX/nvfp4 d'Ollama avait régressé en outils sur `qwen3.6`.)
+2. **`oMLX v0.8.6rc2` (`/Applications/oMLX.app`, DMG macOS 26/27 avec noyaux Metal Qwen4 précompilés)** + **`mlx-community/Qwen4-35B-A3B-oQ4e-mtp`** (`35,2 Go` disque, `qwen4_ple_ssd_offload: true`, cache préfixe RAM 4 Go + SSD paginé) :
+   - **Pass 1 (Lightning MTP seul)** : `21,92 Go` RAM, **111,0 tok/s**, prefill 10 k froid `1,61 s`, fuite `九十` reproduite.
+   - **Pass 2 (`RadixArk/Qwen4-35B-A3B-Dflash2`, 0,79 Go, quantifié 4-bit)** : `21,74 Go` RAM, **113,2 tok/s** médian (pics à **144,6 tok/s**), fuite `九十` reproduite. Note : `dflash_enabled` entre en conflit avec `lora_adapter` dans `oMLX` (`model_settings.py`).
+   - **Pass 3 & banc complet (`mtp_enabled: true` + `lpetflo/Qwen4-35B-A3B-Multilingual-Fix-LoRA-MLX`, ~18 Mo sur `lm_head` uniquement)** : Lightning MTP et le LoRA `lm_head` **coexistent nativement** dans `oMLX 0.8.6rc2` (PR `#6227`).
+
+| | `qwen3.6:35b-a3b-ctx32k` (Ollama, 07/12) | `qwen4:35b-a3b-ctx32k` (Ollama `d4`/`d2`) | `Qwen4 oQ4e-mtp + MTP + LoRA` (`oMLX 0.8.6rc2`) |
+|---|---|---|---|
+| Mémoire résidente active | 23 Go (`100% GPU`) | 21–22 Go (`100% GPU`) | **21,35 Go** (`PLE mmap` + cache 4 Go) |
+| Fuite thinking (`reasoning_effort:"none"`) | **0** | **0** | **0** |
+| Fuite CJK / Hanzi (tous tours + 10 stress FR) | **0** | fuite `九十` | **0 / 69 réponses** (`0/10` stress) |
+| TTFT court à chaud (préfixe en cache) | **0,023 s** | 0,025 s | 0,052 s (hot cache) / 0,106 s (1er passage) |
+| TTFT appel d'outil (médiane 18 cas) | 0,68 s | 0,82 s | **0,363 s** *(×1,87 plus rapide)* |
+| Contexte long (~10 k chars, 5 640 tok) à froid | 1,29 s | 2,34–2,61 s | **0,742 s** *(×1,74 plus rapide, ~4 480 tok/s)* |
+| Contexte long replay / suite chaude | **0,03 s / 0,09 s** | 0,03 s / 0,11 s | 0,067 s / 0,159 s *(persistant SSD)* |
+| Décodage (médiane prose FR courte) | **141 tok/s** | 83 / 93,5 tok/s | **121–127 tok/s** *(pics 138–145 tok/s)* |
+| Outils web/météo FR (18 cas / `news` strict) | **18/18** (`météo` 3/3) | **18/18** (`météo` 1/3) | **18/18 strict** (`météo` 2/3, `web_search` 1/3) |
+| Outil parasite sur latence sans outil | 0/18 | 0/18 | **0/18** |
+| Maison + pièges FR (9 cas) | **9/9** | **9/9** | 8/9 *(a cherché l'heure à Tokyo via `web_search`)* |
+| Anglais apprenant + Franglais STT (10 cas) | **10/10** | 9/10 | 9/10 *(sur « agenda », propose de créer l'outil avant d'appeler `request_feature`)* |
+
+- **Verdict :** `oMLX 0.8.6rc2` + `Qwen4-35B-A3B-oQ4e-mtp` (`qwen4_ple_ssd_offload: true`, `mtp_enabled: true`) + `Multilingual-Fix-LoRA-MLX` lève **les deux blocages** du 07/12 (0 fuite Hanzi, prefill 10 k à froid presque 2× plus rapide que `qwen3.6`, TTFT d'appel d'outil quasi divisé par 2, 1,7 Go de RAM en moins que `qwen3.6`, et vision prête à l'emploi).
+- **Bascule en production appliquée le 15/12 (accord de Fred) :**
+  - `ops/launchd/com.merlin.omlx.plist` installé et bootstrappé (`127.0.0.1:8000`, `--headless`, `ProcessType: Interactive`, cache RAM 4 Go + SSD paginé `~/.omlx/cache`, `is_pinned: true`, `ttl_seconds: null` dans `~/.omlx/model_settings.json` → préchargé en 7 s, **~21,9 GiB** résidents).
+  - `bot.py` basculé sur `http://127.0.0.1:8000/v1` + `Qwen4-35B-A3B-oQ4e-mtp` (`_preload_llm()` gère oMLX via `/api/status` + ping 1 token et conserve le chemin Ollama `:11434` en rollback).
+  - `ops/check-ai-stack.sh` migré sur `oMLX :8000` (`/health`) + `/api/status` (auto-rechargement si absent) : **5/5 ok**.
+  - Vérifié bout-en-bout après `launchctl kickstart -k com.merlin.bot` via 3 sondes `tools/probe_rtvi.py` (`PROBE OK` : arithmétique FR 0 Hanzi, météo FR Lyon via outil, météo EN Franglais « *made AO* » La Rochelle via outil, 0 erreur dans `data/merlin.log`).
+  - Nettoyage : `qwen3.6` déchargé d'Ollama (`ollama ps` vide, conservé sur disque en rollback instantané via `LLM_BASE_URL` / `LLM_MODEL`), tags inutilisés `qwen4:35b-a3b-q4_K_M*` (~37 Go) et `~/.omlx/models/Qwen4-35B-A3B-Dflash2` (0,8 Go) supprimés. Note : `oMLX v0.8.6rc2` est une release candidate — mettre à jour vers `0.8.6` stable dès sa sortie.
+
+
+
 

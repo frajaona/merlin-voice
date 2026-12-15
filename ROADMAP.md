@@ -374,6 +374,20 @@ Suivi des améliorations progressives. Mis à jour à chaque session de travail.
   maison FR et **10/10** outils/pièges mode anglais apprenant (rechargé à chaud
   sans restart du bot via `load_plugins()`). Voir `docs/DECISIONS.md` 2026-12-07.
 
+- **2026-12-15** — **Bascule LLM de production : Ollama (`qwen3.6`) → `oMLX 0.8.6rc2` (`Qwen4-35B-A3B-oQ4e-mtp` + Lightning MTP + `Multilingual-Fix-LoRA-MLX`)** :
+  nouveau LaunchAgent `com.merlin.omlx` (`ops/launchd/com.merlin.omlx.plist`,
+  `127.0.0.1:8000`, `--headless`, cache RAM 4 Go + SSD paginé `~/.omlx/cache`,
+  `is_pinned: true` + `qwen4_ple_ssd_offload: true` dans `~/.omlx/model_settings.json`
+  → **~21,4–21,9 Go** RAM résidente vs 23 Go `qwen3.6`). Lève les deux blocages
+  du 07/12 : **0/69 fuites Hanzi**, **0 fuite thinking**, **18/18 strict** outils FR
+  (**0,363 s** TTFT outil vs 0,68 s), prefill 10 k à froid **0,742 s** (vs 1,29 s),
+  **121–127 tok/s** décodage. `bot.py` (`LLM_BASE_URL` `:8000/v1`, `_preload_llm`
+  compatible oMLX + rollback Ollama) et `ops/check-ai-stack.sh` (`oMLX :8000` +
+  `/api/status` + auto-rechargement) migrés ; monitor **5/5 ok**, 3 sondes RTVI
+  bout-en-bout FR+EN passées (`PROBE OK`). `qwen3.6` déchargé d'Ollama (gardé
+  sur disque en rollback instantané) ; poids inutilisés supprimés (`qwen4` Ollama
+  ~37 Go + `Dflash2` 0,8 Go). Voir `docs/DECISIONS.md` 2026-12-15.
+
 ## À faire (par ordre de valeur estimée)
 
 1. ~~Top-up du profil de Fred en conditions cuisine + musique~~ **fait 21/08
@@ -613,6 +627,16 @@ Vérifié le 14/08 : ces points de la revue sont toujours ouverts.
   retirés des schémas `request_feature` / `build_skill` / `approve_skill`
   (maison FR 8/9 → **9/9**, EN apprenant **10/10**). Voir `docs/DECISIONS.md`
   2026-12-07.
+  **Mise à jour 15/12 — Basculé en production sur `oMLX 0.8.6rc2` (`oQ4e-mtp` + Lightning MTP + `Multilingual-Fix-LoRA-MLX`)** (voir « Fait » et `docs/DECISIONS.md` 2026-12-15). Tuning Ollama `draft_num_predict` 4→2 (`83 → 93,5 tok/s`) insuffisant ; `oMLX` lève les deux blocages (**21,4 Go** RAM, **0/69** fuites Hanzi, **0,363 s** TTFT outil, **0,742 s** prefill 10 k froid, **121–127 tok/s**). À suivre : monter vers `oMLX 0.8.6` stable dès sa sortie.
+- ~~Speech-to-speech `RightNowAI/duplex-v0` (Apache 2.0, preview)~~ **écarté
+  15/12** (analyse de la carte HF, rien de mesuré) : repose sur
+  `Step-Audio-R1.1` (~33 B) + `Step-Audio2` via l'image vLLM CUDA de StepFun
+  (~65–75 Go VRAM, pas d'Apple Silicon/MLX), anglais + locuteurs synthétiques
+  uniquement, amorce en ~1 s suivie d'un trou de ~9 s de raisonnement avant
+  la réponse, et mêmes blocages `voice_guard`/outils que les autres S2S (item
+  13). Seule brique notable : le petit **Turn Controller** 89 M (+ encodeur
+  38,7 M) pour backchannel vs barge-in, mais entraîné en anglais uniquement.
+  Voir `docs/DECISIONS.md` 2026-12-15.
 - ~~Ops : l'auto-update d'Ollama.app décharge le qwen épinglé~~ **fait
   21/10** : `ops/check-ai-stack.sh` ré-épingle (alerte seulement si ça
   échoue). Voir `docs/DECISIONS.md` 2026-10-21.
