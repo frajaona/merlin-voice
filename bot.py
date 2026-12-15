@@ -79,11 +79,14 @@ from tts_tuning import FastKokoroTTSService, preload_kokoro
 from voice_guard import (
     STT_MODEL,
     GateCore,
+    GuardedParakeetSTT,
     GuardedWhisperSTT,
     HouseholdProfiles,
     LastBotUtterance,
     VoiceGate,
+    create_stt,
     normalize_words as _normalize_words,
+    preload_stt,
 )
 from wake_word import StopState, WakeState, WakeWordDetector, WakeWordListener
 import lang_profile
@@ -438,15 +441,9 @@ async def run_bot(webrtc_connection: SmallWebRTCConnection, lang: str = "fr"):
             None, TRANSCRIPTS.append, session_id, "user", text, None, profile.code
         )
 
-    # fp16 turbo (not Q4): measurably better French accuracy, same
-    # architecture; plenty of headroom in RAM.
-    stt = GuardedWhisperSTT(
-        settings=WhisperSTTServiceMLX.Settings(
-            model=STT_MODEL, language=profile.pipecat_language
-        ),
-        log_fn=_log_filtered,
-        profile=profile,
-    )
+    # Local MLX STT: Parakeet v3 by default (~38 ms, lower WER FR+EN), rollback
+    # to MLX Whisper fp16 via MERLIN_STT_ENGINE=whisper (docs/DECISIONS.md 2026-12-15).
+    stt = create_stt(profile, log_fn=_log_filtered)
 
     llm = OpenAILLMService(
         api_key=LLM_API_KEY,
@@ -760,6 +757,7 @@ async def lifespan(app: FastAPI):
     logger.info("dashboard auth: Bearer token from MERLIN_TOKEN or data/auth-token")
     loop = asyncio.get_running_loop()
     loop.run_in_executor(None, _preload_llm)
+    loop.run_in_executor(None, preload_stt)
     loop.run_in_executor(None, preload_kokoro)
     yield
     coros = [pc.disconnect() for pc in pcs_map.values()]

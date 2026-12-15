@@ -43,6 +43,9 @@ Environment knobs (all optional):
                               embedding failure still stops; the raw-audio
                               channel then only cuts TTS, the hold waits for
                               the verified transcript). Default: any voice.
+    MERLIN_STT_ENGINE         "parakeet" (default, parakeet-tdt-0.6b-v3 MLX) or
+                              "whisper" (mlx-community/whisper-large-v3-turbo)
+    MERLIN_PARAKEET_MODEL     HF repo of the MLX Parakeet model
     MERLIN_STT_MODEL          HF repo of the MLX Whisper model
     MERLIN_STT_PROMPT_EXTRA   extra vocabulary appended to the initial prompt
     MERLIN_SPEAKER_GATE       "off" to disable speaker verification
@@ -63,6 +66,7 @@ unverifiable voice is ignored: no reply, no close, the window just expires.
 import asyncio
 import io
 import os
+import threading
 import time
 import unicodedata
 import wave
@@ -81,6 +85,8 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.processors.frameworks.rtvi.frames import RTVIServerMessageFrame
+from pipecat.services.settings import STTSettings
+from pipecat.services.stt_service import SegmentedSTTService
 from pipecat.services.whisper.stt import WhisperSTTServiceMLX
 from pipecat.utils.time import time_now_iso8601
 
@@ -155,6 +161,8 @@ def is_polite_closer(words: list, core: frozenset = CLOSER_CORE,
         and all(w in core or w in filler for w in words)
     )
 
+STT_ENGINE = os.getenv("MERLIN_STT_ENGINE", "parakeet").strip().lower()
+PARAKEET_MODEL = os.getenv("MERLIN_PARAKEET_MODEL", "mlx-community/parakeet-tdt-0.6b-v3")
 STT_MODEL = os.getenv("MERLIN_STT_MODEL", "mlx-community/whisper-large-v3-turbo")
 SPEAKER_GATE_ENABLED = os.getenv("MERLIN_SPEAKER_GATE", "on").lower() not in ("off", "0", "false")
 # Calibrated 2026-08-24 on the recorded eval set (44 utterances, fred +
@@ -908,6 +916,163 @@ def _initial_prompt(profile: lang_profile.LangProfile = lang_profile.FR) -> str:
     return prompt
 
 
+def _pcm_to_float_16k(audio: bytes, sample_rate: int | None) -> np.ndarray:
+    """Decode raw PCM16 or WAV bytes to 16 kHz mono float32 in [-1, 1]."""
+    if audio[:4] == b"RIFF":
+        with wave.open(io.BytesIO(audio)) as w:
+            audio = w.readframes(w.getnframes())
+    audio_f32 = np.frombuffer(audio, dtype=np.int16).astype(np.float32) / 32768.0
+    rate = sample_rate or 16000
+    if rate != 16000:  # Whisper, Parakeet and TitaNet-L all want 16 kHz
+        target_len = int(len(audio_f32) * 16000 / rate)
+        audio_f32 = np.interp(
+            np.linspace(0, len(audio_f32) - 1, target_len),
+            np.arange(len(audio_f32)),
+            audio_f32,
+        ).astype(np.float32)
+    return audio_f32
+
+
+def _capture_eval_clip(audio_f32: np.ndarray, text: str):
+    """Archive l'audio EXACT vu par l'embedder (jeu d'éval locuteur).
+
+    Actif seulement quand data/speaker-eval/.capture contient un nom
+    (tools/eval_capture.py) — hors capture, aucun audio n'est stocké.
+    Best-effort : ne casse jamais le chemin chaud."""
+    try:
+        if not EVAL_CAPTURE_PATH.exists():
+            return
+        label = EVAL_CAPTURE_PATH.read_text(encoding="utf-8").strip()
+        if not label:
+            return
+        out_dir = EVAL_CAPTURE_PATH.parent / label
+        out_dir.mkdir(parents=True, exist_ok=True)
+        path = out_dir / f"utt-{int(time.time() * 1000)}.wav"
+        pcm = (np.clip(audio_f32, -1.0, 1.0) * 32767).astype(np.int16)
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            w.writeframes(pcm.tobytes())
+        path.with_suffix(".txt").write_text(text, encoding="utf-8")
+        logger.info(f"eval capture: {label}/{path.name} [{text}]")
+    except Exception as e:
+        logger.warning(f"eval capture échouée: {e}")
+
+
+_parakeet_model = None
+_parakeet_model_id: str | None = None
+_parakeet_lock = threading.Lock()
+
+
+def get_shared_parakeet(model_id: str = PARAKEET_MODEL):
+    """Load and warm up the shared Parakeet MLX model once across sessions."""
+    global _parakeet_model, _parakeet_model_id
+    with _parakeet_lock:
+        if _parakeet_model is not None and _parakeet_model_id == model_id:
+            return _parakeet_model, _parakeet_lock
+        import mlx.core as mx
+        from parakeet_mlx import from_pretrained
+        from parakeet_mlx.audio import get_logmel
+
+        t0 = time.monotonic()
+        model = from_pretrained(model_id)
+        # Warm up Metal kernels with 0.4s of silence so Turn 1 pays ~40ms, not ~2.5s.
+        warm = mx.zeros(6400, dtype=mx.float32)
+        _ = model.generate(get_logmel(warm, model.preprocessor_config))
+        mx.eval()
+        _parakeet_model = model
+        _parakeet_model_id = model_id
+        logger.info(f"Parakeet MLX loaded and warmed in {time.monotonic() - t0:.2f}s ({model_id})")
+        return _parakeet_model, _parakeet_lock
+
+
+def preload_stt():
+    """Preload the active STT engine at bot startup (mirrors preload_kokoro)."""
+    if STT_ENGINE != "parakeet":
+        return
+    try:
+        get_shared_parakeet()
+    except Exception as e:
+        logger.warning(f"Parakeet STT preload failed (first turn will pay the load): {e}")
+
+
+class GuardedParakeetSTT(SegmentedSTTService):
+    """MLX Parakeet v3 STT (multilingual FR+EN) with Merlin Voice guardrails.
+
+    2.5x faster (~38 ms vs ~97 ms) and lower WER than MLX Whisper fp16 across
+    all household FR+EN eval splits (measured 2026-12-15, docs/DECISIONS.md).
+    Sets ttfs_p99_latency=0.15 so TurnAnalyzerUserTurnStopStrategy never adds
+    the default 200 ms fallback wait after a finalized batch transcript.
+    """
+
+    def __init__(self, *, model_id: str = PARAKEET_MODEL,
+                 compute_speaker_embedding: bool = True, log_fn=None,
+                 profile: lang_profile.LangProfile = lang_profile.FR, **kwargs):
+        kwargs.setdefault("ttfs_p99_latency", 0.15)
+        kwargs.setdefault(
+            "settings",
+            STTSettings(model=model_id, language=profile.pipecat_language),
+        )
+        super().__init__(**kwargs)
+        self._model_id = model_id
+        self._compute_speaker_embedding = compute_speaker_embedding
+        self._log_fn = log_fn
+        self._profile = profile
+
+    def _transcribe_sync(self, audio_f32: np.ndarray) -> str:
+        import mlx.core as mx
+        from parakeet_mlx.audio import get_logmel
+
+        model, lock = get_shared_parakeet(self._model_id)
+        with lock:
+            mel = get_logmel(mx.array(audio_f32, dtype=mx.float32), model.preprocessor_config)
+            res = model.generate(mel)[0]
+        return (res.text or "").strip()
+
+    async def run_stt(self, audio: bytes):
+        try:
+            await self.start_processing_metrics()
+            audio_f32 = _pcm_to_float_16k(audio, self.sample_rate)
+            duration = len(audio_f32) / 16000.0
+
+            rms = float(np.sqrt(np.mean(audio_f32**2))) if len(audio_f32) else 0.0
+            if rms < 0.0035:
+                logger.debug(f"STT: skipping near-silent segment (rms={rms:.4f}, {duration:.1f}s)")
+                await self.stop_processing_metrics()
+                return
+
+            text = await asyncio.to_thread(self._transcribe_sync, audio_f32)
+            await self.stop_processing_metrics()
+
+            if not text:
+                return
+            reason = looks_hallucinated(text, self._profile.hallucination_markers)
+            if reason:
+                logger.info(f"STT: dropping hallucination ({reason}): [{text}]")
+                if self._log_fn:
+                    self._log_fn(f"[filtré: hallucination {reason}] {text}")
+                return
+
+            _capture_eval_clip(audio_f32, text)
+
+            frame = TranscriptionFrame(
+                text, self._user_id, time_now_iso8601(), self._profile.pipecat_language
+            )
+            frame.speech_secs = duration
+            frame.speaker_embedding = None
+            if self._compute_speaker_embedding:
+                try:
+                    frame.speaker_embedding = await asyncio.to_thread(compute_embedding, audio_f32)
+                except Exception as e:
+                    logger.warning(f"speaker embedding failed (gate will fail open): {e}")
+            logger.debug(f"Transcription ({duration:.1f}s): [{text}]")
+            yield frame
+
+        except Exception as e:
+            yield ErrorFrame(error=f"STT error: {e}")
+
+
 class GuardedWhisperSTT(WhisperSTTServiceMLX):
     """MLX Whisper with better decoding and hallucination filtering.
 
@@ -917,6 +1082,7 @@ class GuardedWhisperSTT(WhisperSTTServiceMLX):
 
     def __init__(self, *, compute_speaker_embedding: bool = True, log_fn=None,
                  profile: lang_profile.LangProfile = lang_profile.FR, **kwargs):
+        kwargs.setdefault("ttfs_p99_latency", 0.20)
         super().__init__(**kwargs)
         self._compute_speaker_embedding = compute_speaker_embedding
         self._log_fn = log_fn  # log_fn(text) — records filtered utterances
@@ -924,47 +1090,10 @@ class GuardedWhisperSTT(WhisperSTTServiceMLX):
         self._prompt = _initial_prompt(profile)
 
     def _pcm_to_float(self, audio: bytes) -> np.ndarray:
-        # SegmentedSTTService hands us a WAV container — skip the header
-        # instead of decoding it as samples.
-        if audio[:4] == b"RIFF":
-            with wave.open(io.BytesIO(audio)) as w:
-                audio = w.readframes(w.getnframes())
-        audio_f32 = np.frombuffer(audio, dtype=np.int16).astype(np.float32) / 32768.0
-        rate = self.sample_rate or 16000
-        if rate != 16000:  # Whisper and CAM++ both want 16 kHz
-            target_len = int(len(audio_f32) * 16000 / rate)
-            audio_f32 = np.interp(
-                np.linspace(0, len(audio_f32) - 1, target_len),
-                np.arange(len(audio_f32)),
-                audio_f32,
-            ).astype(np.float32)
-        return audio_f32
+        return _pcm_to_float_16k(audio, self.sample_rate)
 
     def _maybe_capture_eval(self, audio_f32: np.ndarray, text: str):
-        """Archive l'audio EXACT vu par l'embedder (jeu d'éval locuteur).
-
-        Actif seulement quand data/speaker-eval/.capture contient un nom
-        (tools/eval_capture.py) — hors capture, aucun audio n'est stocké.
-        Best-effort : ne casse jamais le chemin chaud."""
-        try:
-            if not EVAL_CAPTURE_PATH.exists():
-                return
-            label = EVAL_CAPTURE_PATH.read_text(encoding="utf-8").strip()
-            if not label:
-                return
-            out_dir = EVAL_CAPTURE_PATH.parent / label
-            out_dir.mkdir(parents=True, exist_ok=True)
-            path = out_dir / f"utt-{int(time.time() * 1000)}.wav"
-            pcm = (np.clip(audio_f32, -1.0, 1.0) * 32767).astype(np.int16)
-            with wave.open(str(path), "wb") as w:
-                w.setnchannels(1)
-                w.setsampwidth(2)
-                w.setframerate(16000)
-                w.writeframes(pcm.tobytes())
-            path.with_suffix(".txt").write_text(text, encoding="utf-8")
-            logger.info(f"eval capture: {label}/{path.name} [{text}]")
-        except Exception as e:
-            logger.warning(f"eval capture échouée: {e}")
+        _capture_eval_clip(audio_f32, text)
 
     async def run_stt(self, audio: bytes):
         try:
@@ -1035,6 +1164,30 @@ class GuardedWhisperSTT(WhisperSTTServiceMLX):
 
         except Exception as e:
             yield ErrorFrame(error=f"STT error: {e}")
+
+
+def create_stt(
+    profile: lang_profile.LangProfile = lang_profile.FR,
+    *,
+    log_fn=None,
+    compute_speaker_embedding: bool = True,
+):
+    """Instantiate the configured STT backend (MERLIN_STT_ENGINE=parakeet|whisper)."""
+    if STT_ENGINE == "whisper":
+        return GuardedWhisperSTT(
+            settings=WhisperSTTServiceMLX.Settings(
+                model=STT_MODEL, language=profile.pipecat_language
+            ),
+            log_fn=log_fn,
+            compute_speaker_embedding=compute_speaker_embedding,
+            profile=profile,
+        )
+    return GuardedParakeetSTT(
+        model_id=PARAKEET_MODEL,
+        log_fn=log_fn,
+        compute_speaker_embedding=compute_speaker_embedding,
+        profile=profile,
+    )
 
 
 class VoiceGate(FrameProcessor):

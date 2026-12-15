@@ -154,7 +154,9 @@ FR = LangProfile(
     tts_voice=os.getenv("TTS_VOICE", "ff_siwis"),
     tts_language=Language.FR,
     tts_speed=1.0,
-    vad_stop_secs=0.8,
+    # 0.8 → 0.5 le 2026-12-15 (docs/DECISIONS.md) : réduit de 300 ms la
+    # latence fin de tour sans couper les pauses intra-phrase naturelles.
+    vad_stop_secs=float(os.getenv("MERLIN_VAD_STOP_SECS", "0.5")),
     raw_wake_langs=("fr",),
     phrases={
         "looking": "Je regarde ça.",
@@ -253,9 +255,8 @@ EN = LangProfile(
     tts_voice=os.getenv("MERLIN_TTS_VOICE_EN", "af_heart"),
     tts_language=Language.EN_GB if os.getenv("MERLIN_TTS_VOICE_EN", "").startswith("b") else Language.EN,
     tts_speed=float(os.getenv("MERLIN_TTS_SPEED_EN", "1.0")),
-    # Learners hesitate mid-sentence; 0.8 s split "Olympia, can you… tell
-    # me" into two turns. Costs +0.2 s of latency per turn, English only.
-    vad_stop_secs=float(os.getenv("MERLIN_VAD_STOP_SECS_EN", "1.0")),
+    # Learners hesitate mid-sentence; +0.2 s margin over FR (1.0 → 0.7 le 2026-12-15).
+    vad_stop_secs=float(os.getenv("MERLIN_VAD_STOP_SECS_EN", "0.7")),
     # French zipformer FIRST: it is the one that hears "Olympia" said the
     # French way (20/20; the English one decoded it as "Pierre" 0/24). The
     # English zipformer adds the raw stop channel in English ("stop",

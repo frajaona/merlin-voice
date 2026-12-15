@@ -2686,6 +2686,32 @@ Suite à la cartographie communauté Qwen4 de `@shuenrui` (09/12), deux pistes o
   - Vérifié bout-en-bout après `launchctl kickstart -k com.merlin.bot` via 3 sondes `tools/probe_rtvi.py` (`PROBE OK` : arithmétique FR 0 Hanzi, météo FR Lyon via outil, météo EN Franglais « *made AO* » La Rochelle via outil, 0 erreur dans `data/merlin.log`).
   - Nettoyage : `qwen3.6` déchargé d'Ollama (`ollama ps` vide, conservé sur disque en rollback instantané via `LLM_BASE_URL` / `LLM_MODEL`), tags inutilisés `qwen4:35b-a3b-q4_K_M*` (~37 Go) et `~/.omlx/models/Qwen4-35B-A3B-Dflash2` (0,8 Go) supprimés. Note : `oMLX v0.8.6rc2` est une release candidate — mettre à jour vers `0.8.6` stable dès sa sortie.
 
+## 2026-12-15 — Banc STT sur 64 clips réels (`Whisper fp16` vs `Parakeet v3` vs `Kyutai 1B`) + anatomie de la latence `fin de tour`
+
+Mesuré sur les **64 clips audio réels** du foyer capturés via le canal prod (`data/speaker-eval/` : 20 `camille` FR, 24 `fred` FR, 20 `fred-en` EN accent français ; 1 m, 2–3 m, voix douce, ordres courts, dos au téléphone) + contention GPU en parallèle de `oMLX` (`Qwen4-35B-A3B-oQ4e-mtp` actif sur `:8000`) + 10 phrases d'éveil/domaine « Olympia » (FR+EN, Kokoro) :
+
+| | `whisper-large-v3-turbo` (fp16, actuel) | `parakeet-tdt-0.6b-v3` (`parakeet-mlx`) | `kyutai/stt-1b-en_fr-mlx` (`moshi-mlx`) |
+|---|---|---|---|
+| Mémoire pic Metal | 2,56 Go | **2,49 Go** | 2,01 Go |
+| Latence médiane / p90 (FR / EN) | 97,5–97,8 / 94,8 ms (p90 106–116 ms) | **38,4–39,6 / 36,2 ms** (p90 50–63 ms, **×2,5**) | batch 1,69–1,93 s ; streaming **30,8–31,0 ms / trame 80 ms** (~38 % GPU continu) |
+| WER `camille` FR (20 clips) | 10,28 % (22/214) | **7,01 %** (15/214, **−32 %**) | 42,06 % (90/214) |
+| WER `fred` FR (24 clips, aligné script) | 28,88 % (67/232) | **20,26 %** (47/232, **−30 %**) | 48,71 % (113/232) |
+| WER `fred-en` EN (20 clips, accent FR) | 16,98 % (36/212) | **15,09 %** (32/212, **−11 %**) | 70,28 % (149/212) |
+| Éveil « Olympia » (6 FR + 4 EN) | 10/10 *(avec `initial_prompt`)* | **10/10** *(sans prompt ; `Beam` booster dispo)* | — |
+| Contention GPU vs `oMLX` Qwen4 (idle `44,5 ms` / `156,8 tok/s`) | — *(batch ponctuel ~100 ms)* | **`43,9 ms` / `153,8 tok/s` (−1,9 %)** même en rafale 4×/s | `48,9 ms` / `144,8 tok/s` (−7,7 %), `32,6 ms`/trame (`0/56` > 80 ms) |
+
+- **Verdict Kyutai STT (`stt-1b-en_fr-mlx`) : ÉCARTÉ.** Contrairement à l'hypothèse « upgrade stratégique » du 21/08, le modèle **décroche brutalement en champ lointain / voix douce / ordres courts FR** (bascule en anglais halluciné : *« Allume la lumière de la cuisine »* → *« I didn't even know that I could »* ; *« Baisse le volume dans le séjour »* → *« That's the ring of essentials »*) et **s'effondre sur l'anglais avec accent français** (70,3 % WER). De plus, il occupe ~38 % du GPU en continu et impose 0,5 s de délai fixe.
+- **Verdict Parakeet v3 (`mlx-community/parakeet-tdt-0.6b-v3`) : CANDIDAT PROMU.** 2,5× plus rapide que Whisper fp16 (`36–40 ms` vs `95–98 ms`), nettement meilleur en WER sur les 3 jeux réels du foyer (corrige *« bolets »*→*« volets »*, *« abandonnée »*→*« randonnée »*, *« half past six minutes »*→*« half past six in winter »*), 10/10 sur « Olympia » sans prompt, et contention quasi nulle avec `oMLX` (−1,9 % même en rafale). Point à vérifier avant bascule : comportement sur silences/bruits de fond (pas de `no_speech_prob`/`avg_logprob` façon Whisper — s'appuyer sur le plancher RMS + filtre d'hallucinations, à tester sur bruits réels).
+- **Découverte majeure sur la latence en production (session réelle du 15/12 17h28 sous `oMLX`) :**
+  - Sur le tour chaud (*« Qu'est-ce qu'on peut faire ensemble ? »*, total **1,74 s**), le LLM `oMLX` ne prend que **13 ms** TTFB et Whisper seulement **121 ms** ; **`1,00 s`** provient de la prise de tour : **`0,80 s`** de silence statique Silero VAD (`vad_stop_secs=0.8`) **alors que `Local Smart Turn v3.2` tourne déjà en parallèle** (et loggue explicitement un `WARNING` demandant `stop_secs=0.2` !) + **`0,20 s`** d'attente morte dans `TurnAnalyzerUserTurnStopStrategy` après réception d'une transcription batch déjà finale.
+  - **Implémenté et déployé le 15/12 (accord de Fred) :**
+    - Vérification bruit/silence Parakeet v3 : **0/7 hallucinations** (silences 1 s/3 s, bruit blanc 0,005–0,08 RMS, ronflette 60 Hz, clic). Installé `parakeet-mlx==0.8.2` (+ `dacite==1.9.3`, `--no-upgrade`, aucune dépendance épinglée modifiée) dans `venv` et `requirements.txt`.
+    - `voice_guard.py` : `GuardedParakeetSTT` (singleton partagé `get_shared_parakeet()` + `preload_stt()` au démarrage du bot en 1,7 s, `ttfs_p99_latency=0.15`, `STTSettings(model=..., language=...)`), `ttfs_p99_latency=0.20` ajouté sur `GuardedWhisperSTT`, fabrique `create_stt()` pilotée par `MERLIN_STT_ENGINE=parakeet|whisper` (défaut `parakeet`).
+    - `lang_profile.py` : `vad_stop_secs` abaissé de `0,8 → 0,5 s` FR (`MERLIN_VAD_STOP_SECS`) et `1,0 → 0,7 s` EN (`MERLIN_VAD_STOP_SECS_EN`) — compromis volontaire au-dessus de `0,2 s` pour ne pas découper les pauses respiratoires mi-phrase devant `VoiceGate`/`EchoAwareMinWordsStrategy` (qui réinitialise `TurnAnalyzerUserTurnStopStrategy` à l'arrivée du 1er `TranscriptionFrame`).
+    - Validé : tests offline 100 % OK (`test_voice_guard`, `test_wake_word`, `test_latency_metrics`, `test_tts_tuning`), bot relancé (`connections: 0`), monitor 5/5 ok, sondes audio WebRTC FR+EN (`tools/probe_rtvi.py`) passées (`VAD stop → Parakeet + TitaNet + VoiceGate` en **~101 ms** à chaud, attente fallback `TurnAnalyzer` tombée à `0 s`).
+
+
+
 
 
 

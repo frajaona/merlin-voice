@@ -13,3 +13,4 @@ nltk==3.9.4
 loguru==0.7.3
 ddgs==9.14.4
 sherpa-onnx==1.13.5
+parakeet-mlx==0.8.2

@@ -388,6 +388,20 @@ Suivi des améliorations progressives. Mis à jour à chaque session de travail.
   sur disque en rollback instantané) ; poids inutilisés supprimés (`qwen4` Ollama
   ~37 Go + `Dflash2` 0,8 Go). Voir `docs/DECISIONS.md` 2026-12-15.
 
+- **2026-12-15** — **STT Parakeet v3 MLX + latence prise de tour (`voice_guard.py`,
+  `lang_profile.py`, `bot.py`)** : suite au banc sur les 64 clips réels
+  (`data/speaker-eval/` FR+EN — Parakeet v3 **36–40 ms** vs Whisper 95–98 ms,
+  −11 à −32 % d'erreurs WER sur les 3 jeux, 10/10 « Olympia », 0/7 hallucination
+  sur silences/bruits, −1,9 % contention avec `oMLX` ; Kyutai 1B écarté),
+  intégration de `GuardedParakeetSTT` (`MERLIN_STT_ENGINE=parakeet|whisper`,
+  préchargé/partagé au démarrage en 1,7 s via `preload_stt()`). En parallèle,
+  suppression des **200 ms** d'attente morte dans `TurnAnalyzerUserTurnStopStrategy`
+  (`ttfs_p99_latency=0.15` / `0.20` sur Whisper) et abaissement de `vad_stop_secs`
+  (`0,8 → 0,5 s` FR via `MERLIN_VAD_STOP_SECS`, `1,0 → 0,7 s` EN via
+  `MERLIN_VAD_STOP_SECS_EN`). Tests offline OK, bot relancé (`connections: 0`),
+  monitor 5/5 ok, sondes audio WebRTC FR+EN validées (`VAD stop → STT + TitaNet
+  + VoiceGate` en ~101 ms à chaud). Voir `docs/DECISIONS.md` 2026-12-15.
+
 ## À faire (par ordre de valeur estimée)
 
 1. ~~Top-up du profil de Fred en conditions cuisine + musique~~ **fait 21/08
@@ -640,18 +654,20 @@ Vérifié le 14/08 : ces points de la revue sont toujours ouverts.
 - ~~Ops : l'auto-update d'Ollama.app décharge le qwen épinglé~~ **fait
   21/10** : `ops/check-ai-stack.sh` ré-épingle (alerte seulement si ça
   échoue). Voir `docs/DECISIONS.md` 2026-10-21.
-- **STT** : jeu de test personnel de ~20 énoncés depuis transcripts.db, puis
-  Parakeet v3 (parakeet-mlx) ; **Kyutai STT (`stt-1b-en_fr`, MLX) = upgrade
-  stratégique** (transcription streaming 0,5 s de délai, VAD sémantique,
-  timestamps mots) mais **bloqué derrière la mesure de latence** (instrumentation
-  faite le 28/10 — lire une semaine d'usage avec `tools/latency_report.py` ; un 1B
-  qui transcrit en continu sur le GPU du qwen épinglé = le scénario des
-  24 s du 19/08) ; service Pipecat custom à écrire ; Unmute écarté
-  (orchestration = Pipecat, CUDA-only) ; unification éveil/STT = lead
-  séparé, pas dans la même bascule. Voir `docs/DECISIONS.md` 2026-08-21.
-  Cactus Whistle (16,9 Mo, CPU) écarté comme STT principal (classe
-  Whisper base, pas de WER fr publié) ; leads parqués canal d'éveil fr+en
-  et client iOS. Voir `docs/DECISIONS.md` 2026-10-21.
+- **STT — banc du 15/12 tranché sur 64 clips réels (`data/speaker-eval/` FR+EN) :**
+  - ~~Parakeet v3 (`mlx-community/parakeet-tdt-0.6b-v3`, `parakeet-mlx`)~~
+    **FAIT le 15/12** (voir « Fait ») : intégré (`GuardedParakeetSTT`, défaut,
+    rollback 1 env `MERLIN_STT_ENGINE=whisper`) + `ttfs_p99_latency=0.15`
+    (−200 ms d'attente morte) + `vad_stop_secs` 0,8→0,5 s FR / 1,0→0,7 s EN.
+    Reste : vérifier à l'oreille en usage réel que `0,5 s` FR / `0,7 s` EN ne
+    coupent pas les pauses mi-phrase et lire `tools/latency_report.py` après
+    quelques sessions.
+  - ~~Kyutai STT (`kyutai/stt-1b-en_fr-mlx`)~~ **ÉCARTÉ le 15/12** : décroche
+    en champ lointain / voix douce / ordres courts FR (hallucine de l'anglais,
+    42–49 % WER) et sur l'anglais avec accent FR (70,3 % WER), tout en
+    consommant ~38 % du GPU en continu (`31 ms`/trame 80 ms, −7,7 % sur `oMLX`).
+  - ~~Cactus Whistle (16,9 Mo, CPU)~~ écarté comme STT principal (21/10) ;
+    Unmute écarté (CUDA-only). Voir `docs/DECISIONS.md` 2026-12-15.
 - **Juge textuel Kev (item 16)** : banc fait le 21/10 sur 390 tours
   acceptés + 200 hors attention (`tools/bench_kev_addressed.py`) — coût OK,
   zero-shot français insuffisant, parqué. Voir `docs/DECISIONS.md`

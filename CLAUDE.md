@@ -1,7 +1,7 @@
 # Merlin Voice
 
 Local French voice assistant: Pipecat pipeline (WebRTC ← phone browser) →
-Silero VAD → MLX Whisper (fp16 turbo) → oMLX (`Qwen4-35B-A3B-oQ4e-mtp` + MTP +
+Silero VAD → Parakeet v3 MLX (`parakeet-tdt-0.6b-v3`, rollback Whisper fp16) → oMLX (`Qwen4-35B-A3B-oQ4e-mtp` + MTP +
 `Multilingual-Fix-LoRA-MLX`, `reasoning_effort:"none"`) → Kokoro TTS. Public-use hardening in `voice_guard.py` (household speaker gate,
 attention gate with activator binding, wake word "Olympia" (was "Merlin"
 until 2026-09-06), stop phrase "Olympia chut/stop" → privacy
@@ -87,8 +87,9 @@ the English one. Plugins speak via `lang_profile.phrase(key, params.llm)`.
 ## Env knobs
 
 See the docstrings of `voice_guard.py` (MERLIN_SPEAKER_*, MERLIN_FAMILY_MODE,
-MERLIN_REQUIRE_WAKE, MERLIN_FOLLOWUP/QUESTION_SECS, MERLIN_STT_*), `bot.py`
+MERLIN_REQUIRE_WAKE, MERLIN_FOLLOWUP/QUESTION_SECS, MERLIN_STT_ENGINE,
+MERLIN_PARAKEET_MODEL, MERLIN_STT_*), `bot.py`
 (MERLIN_RAW_WAKE, LLM_*) and `lang_profile.py` (MERLIN_STOP_WORDS[_EN],
-MERLIN_VAD_STOP_SECS_EN, MERLIN_TTS_VOICE_EN, MERLIN_TTS_SPEED_EN,
+MERLIN_VAD_STOP_SECS[_EN], MERLIN_TTS_VOICE_EN, MERLIN_TTS_SPEED_EN,
 MERLIN_RAW_WAKE_EN). Defaults are the calibrated values from
 `docs/DECISIONS.md`.
