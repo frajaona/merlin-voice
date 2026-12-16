@@ -61,7 +61,10 @@ SCHEMA = FunctionSchema(
     name="sonos_musique",
     description=(
         "Lance de la musique sur les enceintes Sonos : un album, un titre, "
-        "un artiste ou une playlist, par nom, dans une pièce de la maison."
+        "un artiste ou une playlist, par nom, dans une pièce de la maison. "
+        "Attention : la transcription vocale française déforme souvent "
+        "phonétiquement les noms d'artistes et titres anglais/britanniques "
+        "— reconnais-les même mal orthographiés."
     ),
     properties={
         "recherche": {
@@ -69,7 +72,13 @@ SCHEMA = FunctionSchema(
             "description": (
                 "Ce qu'il faut jouer : nom d'album, de titre, d'artiste ou "
                 "de playlist (sans le nom de la pièce). Inclure l'artiste "
-                "s'il est mentionné, ex : 'Discovery Daft Punk'."
+                "s'il est mentionné, ex : 'Discovery Daft Punk'. IMPORTANT : "
+                "corrige TOUJOURS l'orthographe réelle des noms d'artistes ou "
+                "titres anglais/britanniques déformés phonétiquement par le "
+                "STT français avant de chercher (ex : 'Hetchiran'/'Ed Sheran' "
+                "→ 'Ed Sheeran', 'Radiaoed' → 'Radiohead', 'Oazisse' → 'Oasis', "
+                "'Arktik Monki' → 'Arctic Monkeys', 'Doua Lipa' → 'Dua Lipa', "
+                "'Dévid Boï' → 'David Bowie')."
             ),
         },
         "type": {

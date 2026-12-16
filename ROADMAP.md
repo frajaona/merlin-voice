@@ -662,7 +662,10 @@ Vérifié le 14/08 : ces points de la revue sont toujours ouverts.
     `lang_profile.py` : `vad_stop_secs` FR `0,5 → 0,65 s` (évite les coupures
     sur hésitations *« Olympia… »* / *« et euh… »*), ajout de `ira`/`suffira`/
     `suffit`/`tout` à `closer_filler` (*« Ça ira merci. »*), règle
-    anti-question de politesse renforcée pour Qwen 4. Rollback Whisper en
+    anti-question de politesse renforcée pour Qwen 4, et réparation phonétique
+    des artistes/titres anglais dans le schéma `sonos_musique.py` (6/12 →
+    **16/18** dont 5/6 inédits ; `parakeet_mlx.boost` `Beam` écarté car ×5
+    plus lent : 186–196 ms vs 37 ms). Rollback Whisper en
     1 env (`MERLIN_STT_ENGINE=whisper`).
   - ~~Kyutai STT (`kyutai/stt-1b-en_fr-mlx`)~~ **ÉCARTÉ le 15/12** : décroche
     en champ lointain / voix douce / ordres courts FR (hallucine de l'anglais,
