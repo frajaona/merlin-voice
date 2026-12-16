@@ -656,12 +656,14 @@ Vérifié le 14/08 : ces points de la revue sont toujours ouverts.
   échoue). Voir `docs/DECISIONS.md` 2026-10-21.
 - **STT — banc du 15/12 tranché sur 64 clips réels (`data/speaker-eval/` FR+EN) :**
   - ~~Parakeet v3 (`mlx-community/parakeet-tdt-0.6b-v3`, `parakeet-mlx`)~~
-    **FAIT le 15/12** (voir « Fait ») : intégré (`GuardedParakeetSTT`, défaut,
-    rollback 1 env `MERLIN_STT_ENGINE=whisper`) + `ttfs_p99_latency=0.15`
-    (−200 ms d'attente morte) + `vad_stop_secs` 0,8→0,5 s FR / 1,0→0,7 s EN.
-    Reste : vérifier à l'oreille en usage réel que `0,5 s` FR / `0,7 s` EN ne
-    coupent pas les pauses mi-phrase et lire `tools/latency_report.py` après
-    quelques sessions.
+    **FAIT le 15/12, calibré sur prod le 16/12** (voir « Fait ») : tours
+    simples mesurés à **1,23 s** médiane (`fin de tour` 0,59 s, `oMLX` 0,01 s,
+    TTS 0,19 s) sur 24 tours réels ; ajustements du 16/12 dans
+    `lang_profile.py` : `vad_stop_secs` FR `0,5 → 0,65 s` (évite les coupures
+    sur hésitations *« Olympia… »* / *« et euh… »*), ajout de `ira`/`suffira`/
+    `suffit`/`tout` à `closer_filler` (*« Ça ira merci. »*), règle
+    anti-question de politesse renforcée pour Qwen 4. Rollback Whisper en
+    1 env (`MERLIN_STT_ENGINE=whisper`).
   - ~~Kyutai STT (`kyutai/stt-1b-en_fr-mlx`)~~ **ÉCARTÉ le 15/12** : décroche
     en champ lointain / voix douce / ordres courts FR (hallucine de l'anglais,
     42–49 % WER) et sur l'anglais avec accent FR (70,3 % WER), tout en

@@ -386,9 +386,10 @@ def test_polite_closer():
 
     # Phrase classification: gratitude/farewell close, answers don't.
     for text in ("Merci.", "Merci Olympia !", "Merci beaucoup, c'est gentil.",
-                 "Au revoir.", "À bientôt Olympia.", "OK merci."):
+                 "Au revoir.", "À bientôt Olympia.", "OK merci.",
+                 "Ça ira merci.", "C'est tout merci."):
         assert is_polite_closer(normalize_words(text)), text
-    for text in ("Oui.", "Non.", "D'accord.", "OK.", "C'est bon.",
+    for text in ("Oui.", "Non.", "D'accord.", "OK.", "C'est bon.", "Ça ira.",
                  "Merci de me dire l'heure.", "Merci, merci, Daniel."):
         assert not is_polite_closer(normalize_words(text)), text
 

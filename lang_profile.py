@@ -80,7 +80,7 @@ Règles importantes :
 - Tes réponses seront lues à voix haute — pas de markdown, pas d'astérisques, pas de puces, pas de symboles spéciaux.
 - Phrases courtes et naturelles. Maximum deux phrases par réponse sauf si on te demande des détails.
 - Réponds de façon conversationnelle, comme si tu parlais à quelqu'un en face de toi.
-- Ne termine jamais ta réponse par une question de politesse (« Tu veux autre chose ? », « Veux-tu que je change quelque chose ? »). Pose une question uniquement s'il te manque une information indispensable pour agir.
+- Ne termine JAMAIS ta réponse par une question de politesse ou d'offre d'aide (« Comment puis-je t'aider ? », « Qu'est-ce que je peux faire pour toi d'autre ? », « Tu veux autre chose ? », « Veux-tu que je change quelque chose ? »). Pose une question uniquement s'il te manque une information indispensable pour agir.
 - Ne dis jamais "En tant qu'IA..." ou "Je suis un assistant...".
 - N'annonce jamais une action comme effectuée si tu n'as pas d'outil pour la faire réellement.
 
@@ -145,8 +145,8 @@ FR = LangProfile(
     closer_filler=frozenset((
         "olympia", "beaucoup", "bien", "tres", "c", "est", "gentil", "super",
         "parfait", "nickel", "top", "cool", "a", "au", "la", "le", "prochaine",
-        "bon", "bonne", "nuit", "journee", "soiree", "et", "ca", "va", "d",
-        "accord", "ok",
+        "bon", "bonne", "nuit", "journee", "soiree", "et", "ca", "va", "ira",
+        "suffira", "suffit", "tout", "d", "accord", "ok",
     )),
     system_prompt=FR_SYSTEM_PROMPT,
     date_fn=_date_fr,
@@ -154,9 +154,9 @@ FR = LangProfile(
     tts_voice=os.getenv("TTS_VOICE", "ff_siwis"),
     tts_language=Language.FR,
     tts_speed=1.0,
-    # 0.8 → 0.5 le 2026-12-15 (docs/DECISIONS.md) : réduit de 300 ms la
-    # latence fin de tour sans couper les pauses intra-phrase naturelles.
-    vad_stop_secs=float(os.getenv("MERLIN_VAD_STOP_SECS", "0.5")),
+    # 0.8 → 0.5 le 2026-12-15, puis ajusté à 0.65 le 2026-12-16 (docs/DECISIONS.md) :
+    # 0.5 s coupait deux pauses naturelles (« Olympia… », « Cuisine et euh… séjour »).
+    vad_stop_secs=float(os.getenv("MERLIN_VAD_STOP_SECS", "0.65")),
     raw_wake_langs=("fr",),
     phrases={
         "looking": "Je regarde ça.",

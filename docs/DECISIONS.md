@@ -2710,6 +2710,17 @@ Mesuré sur les **64 clips audio réels** du foyer capturés via le canal prod (
     - `lang_profile.py` : `vad_stop_secs` abaissé de `0,8 → 0,5 s` FR (`MERLIN_VAD_STOP_SECS`) et `1,0 → 0,7 s` EN (`MERLIN_VAD_STOP_SECS_EN`) — compromis volontaire au-dessus de `0,2 s` pour ne pas découper les pauses respiratoires mi-phrase devant `VoiceGate`/`EchoAwareMinWordsStrategy` (qui réinitialise `TurnAnalyzerUserTurnStopStrategy` à l'arrivée du 1er `TranscriptionFrame`).
     - Validé : tests offline 100 % OK (`test_voice_guard`, `test_wake_word`, `test_latency_metrics`, `test_tts_tuning`), bot relancé (`connections: 0`), monitor 5/5 ok, sondes audio WebRTC FR+EN (`tools/probe_rtvi.py`) passées (`VAD stop → Parakeet + TitaNet + VoiceGate` en **~101 ms** à chaud, attente fallback `TurnAnalyzer` tombée à `0 s`).
 
+## 2026-12-16 — Retour d'usage réel (24 tours Parakeet v3 + `oMLX` Qwen4) : ajustements fins (`lang_profile.py`)
+
+Première session matinale complète (24 tours réels : 16 simples, 8 outils + 159 énoncés ambiants filtrés sans aucun faux éveil ; 0 erreur, 0 fuite CJK/Hanzi, `oMLX` stable toute la nuit) :
+- **Latence mesurée en prod :** tours simples médiane **1,23 s** (`min 1,05 s`, `p90 1,46 s`, contre 2,12 s la veille) ; `fin de tour` **0,59 s** (`p90 0,62 s` vs 1,57–2,00 s) ; `oMLX` Qwen4 TTFB **0,01 s** (`p90 0,02 s`) ; Kokoro TTS **0,19 s** ; tours outils médiane **1,50 s**.
+- **Trois frottements observés et corrigés dans `lang_profile.py` :**
+  1. **`vad_stop_secs` FR `0,5 → 0,65 s`** : deux coupures sur pause naturelle à `0,5 s` (*« Olympia… »* avant la commande, et *« Cuisine et euh… [séjour] »*). À `0,65 s`, on garde ~350 ms de gain net sur l'ancien `0,8 s + 0,2 s` d'attente morte.
+  2. **Clôture polie (`FR.closer_filler`)** : *« Ça ira merci. »* n'avait pas fermé l'échange (`ira` absent de `closer_filler`), laissant la fenêtre ouverte sur la musique Sonos → ajout de `ira`, `suffira`, `suffit`, `tout` (+ test de régression dans `tools/test_voice_guard.py`).
+  3. **Questions de politesse Qwen 4 (`FR_SYSTEM_PROMPT`)** : deux fins de réponse (*« Comment puis-je t'aider aujourd'hui ? »*, *« Qu'est-ce que je peux faire pour toi d'autre ? »*) ont armé la fenêtre longue 15 s pendant la musique → règle renforcée avec ces formulations exactes.
+- **Limitation Parakeet v3 consignée (à surveiller) :** sans verrou `language="fr"`, les mots français très courts/marmonnés ou paroles de chansons anglaises dans la fenêtre de suivi peuvent basculer en anglais (*« À Bordeaux »* → *« A ball. »*, paroles de *Thinking Out Loud*). Hors fenêtre, VoiceGate filtre tout (159/159).
+
+
 
 
 
