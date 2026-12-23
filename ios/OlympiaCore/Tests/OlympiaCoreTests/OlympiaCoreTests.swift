@@ -306,3 +306,104 @@ final class ServerAddressTests: XCTestCase {
         XCTAssertNil(ServerAddress.normalize("ftp://thor.local"))
     }
 }
+
+final class WorkshopTests: XCTestCase {
+    private let paris = TimeZone(identifier: "Europe/Paris")!
+
+    /// What `GET /api/workshop` returns: oldest request first.
+    private func sample(lastStatus: String = "pending") -> [String: Any] {
+        [
+            "requests": [
+                ["ts": "2026-08-13T16:05:00", "capability": "mettre un minuteur", "status": "built",
+                 "slug": "mettre_un_minuteur", "worker": "agy"],
+                ["ts": "2026-09-01T10:00:00", "capability": "horaires de marée", "status": "dismissed",
+                 "dismissed_ts": "2026-09-01T10:30:00"],
+                ["ts": "2026-12-23T23:12:39", "capability": "voir les listes de lecture Sonos disponibles",
+                 "user_request": "Quelles playlists j'ai sur Sonos ?", "status": "built",
+                 "slug": "voir_listes_lecture_sonos", "worker": "agy",
+                 "building_ts": "2026-12-23T23:13:30", "built_ts": "2026-12-23T23:14:21"],
+                ["ts": "2026-12-23T23:13:20", "capability": "Donner l'heure", "user_request": "Donner l'heure",
+                 "status": lastStatus, "building_ts": "2026-12-23T23:20:00"],
+            ],
+            "active": ["mettre_un_minuteur", "web_search"],
+            "log": [
+                "2026-12-23T23:13:30 processing request: [voir les listes de lecture Sonos disponibles] -> voir_listes_lecture_sonos",
+                "2026-12-23T23:13:30 notify: sent",
+                "2026-12-23T23:13:30 worker agy (claude-sonnet-5-5-high) starting",
+                "2026-12-23T23:14:20 worker agy (claude-sonnet-5-5-high) exited rc=0; tail:  injoignable.",
+                "  - **Limite :** Home Assistant est simulé.",
+                "",
+                "Pour les favoris, c'est une heuristique.",
+                "2026-12-23T23:14:21 candidate 'voir_listes_lecture_sonos' built by agy (committed=True); approve with: venv/bin/python tools/approve_skill.py voir_listes_lecture_sonos",
+                "2026-12-23T23:14:21 notify: sent",
+            ],
+        ]
+    }
+
+    func testDecodesNewestFirstWithoutTheDismissed() {
+        let state = WorkshopState(json: sample(), timeZone: paris)
+        XCTAssertEqual(state.requests.map(\.id), ["2026-12-23T23:13:20", "2026-12-23T23:12:39", "2026-08-13T16:05:00"])
+        let sonos = state.requests[1]
+        XCTAssertEqual(sonos.slug, "voir_listes_lecture_sonos")
+        XCTAssertEqual(sonos.userRequest, "Quelles playlists j'ai sur Sonos ?")
+        XCTAssertEqual(sonos.buildDuration, 51)
+        XCTAssertNil(state.requests[0].userRequest, "the same words twice are shown once")
+    }
+
+    func testTimesAreLocalToTheServer() throws {
+        let state = WorkshopState(json: sample(), timeZone: paris)
+        let requested = try XCTUnwrap(state.requests[0].requestedAt)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        XCTAssertEqual(calendar.component(.hour, from: requested), 22, "23:13 in Paris in winter is 22:13 UTC")
+    }
+
+    func testStagesFollowStatusAndTheActivePlugins() {
+        let state = WorkshopState(json: sample(), timeZone: paris)
+        XCTAssertEqual(state.requests.map(state.stage(of:)), [.queued, .ready, .active])
+        XCTAssertEqual(state.open.count, 2)
+        XCTAssertEqual(state.ready.map(\.slug), ["voir_listes_lecture_sonos"])
+        XCTAssertNil(state.building)
+    }
+
+    func testTheCuePrefersABuildInProgress() {
+        XCTAssertEqual(WorkshopState(json: sample(), timeZone: paris).cue, .ready)
+        XCTAssertEqual(WorkshopState(json: sample(lastStatus: "building"), timeZone: paris).cue, .building)
+        XCTAssertEqual(WorkshopState(json: ["requests": [], "active": [], "log": []]).cue, .none)
+        var queuedOnly = sample()
+        queuedOnly["requests"] = [["ts": "2026-12-23T23:13:20", "capability": "Donner l'heure", "status": "pending"]]
+        XCTAssertEqual(WorkshopState(json: queuedOnly).cue, .none, "a request nobody launched is not progress")
+    }
+
+    func testAnUnknownStatusIsShownAsQueued() {
+        let state = WorkshopState(json: sample(lastStatus: "nouveau-statut"), timeZone: paris)
+        XCTAssertEqual(state.stage(of: state.requests[0]), .queued)
+    }
+
+    func testReadsTheWorkerAndItsNotesFromTheLog() {
+        let state = WorkshopState(json: sample(), timeZone: paris)
+        XCTAssertEqual(state.currentWorker, "agy (claude-sonnet-5-5-high)")
+        XCTAssertEqual(state.notes(forSlug: "voir_listes_lecture_sonos"),
+                       "injoignable.\n  - Limite : Home Assistant est simulé.\n\nPour les favoris, c'est une heuristique.")
+        XCTAssertNil(state.notes(forSlug: "mettre_un_minuteur"), "the log has moved on")
+    }
+
+    func testReadsWhyABuildFailed() {
+        var json = sample(lastStatus: "failed")
+        json["log"] = [
+            "2026-12-23T23:20:00 processing request: [Donner l'heure] -> donner_heure",
+            "2026-12-23T23:20:00 worker agy (claude-sonnet-5-5-high) starting",
+            "2026-12-23T23:21:00 worker agy candidate rejected: import interdit: subprocess",
+            "2026-12-23T23:22:00 worker codex finished but candidate files are missing",
+            "2026-12-23T23:22:00 all workers failed for 'donner_heure'",
+        ]
+        let state = WorkshopState(json: json, timeZone: paris)
+        XCTAssertEqual(state.stage(of: state.requests[0]), .failed)
+        XCTAssertEqual(state.failure(of: state.requests[0]), """
+            worker agy candidate rejected: import interdit: subprocess
+            worker codex finished but candidate files are missing
+            all workers failed for 'donner_heure'
+            """)
+        XCTAssertNil(state.failure(of: state.requests[1]))
+    }
+}

@@ -59,6 +59,11 @@ final class DialogueModel {
     var orb: OrbState { orbOverride ?? dialogue.orb }
 
     private let api = ServerAPI()
+    /// Tools being built for Olympia: the star on the orb, the sheet.
+    let workshop: WorkshopModel
+    /// Olympia's own tools that change the workshop: when she calls one,
+    /// the app looks at the workshop at once instead of at its next round.
+    private static let workshopTools: Set<String> = ["request_feature", "build_skill", "approve_skill", "workshop_status"]
     private let link: WebRTCLink
     private let pathMonitor = NWPathMonitor()
     private var wantsLink = false
@@ -73,6 +78,7 @@ final class DialogueModel {
 
     init() {
         link = WebRTCLink(api: api)
+        workshop = WorkshopModel(api: api, settings: settings)
         link.onEvent = { [weak self] event in self?.handle(event) }
         pathMonitor.pathUpdateHandler = { [weak self] path in
             guard path.status == .satisfied else { return }
@@ -146,6 +152,7 @@ final class DialogueModel {
 
     /// Settings were closed: apply what changed to a live session.
     func settingsClosed() {
+        workshop.poke()
         guard wantsLink || dialogue.orb == .error else { return }
         guard let base = settings.baseURL, !settings.token.isEmpty else { return disconnect() }
         if activeConfig != LinkConfig(base: base, token: settings.token, lang: settings.lang) || dialogue.orb == .error {
@@ -188,11 +195,17 @@ final class DialogueModel {
             link.soundEnabled = soundOn
             cutUntilQuiet = false
             dialogue.linkUp()
+            workshop.poke()
         case .down:
             failed(.timeout)
             return
         case .message(let message):
             dialogue.apply(message, now: Date())
+            if case .toolStarted(_, let name) = message, Self.workshopTools.contains(name) {
+                workshop.poke()
+            } else if case .toolStopped = message {
+                workshop.poke()
+            }
             if cutUntilQuiet, message == .botStoppedSpeaking {
                 cutUntilQuiet = false
                 link.soundEnabled = soundOn
@@ -328,7 +341,37 @@ final class DialogueModel {
     ///     OLYMPIA_TEST_CONNECT=0             store server and token, do not connect
     ///     OLYMPIA_TEST_LEVELS=1              log the audio levels every second
     ///     OLYMPIA_TEST_RAWMIC=1              measure the raw microphone before connecting
+    ///     OLYMPIA_TEST_WORKSHOP=building     a made-up workshop: building, ready, failed or queued
     func applyTestHooks(_ environment: [String: String] = ProcessInfo.processInfo.environment) {
+        if let stage = environment["OLYMPIA_TEST_WORKSHOP"] {
+            let status = ["building": "building", "ready": "built", "failed": "failed"][stage] ?? "pending"
+            let now = Date()
+            workshop.freeze(WorkshopState(
+                requests: [
+                    WorkshopRequest(
+                        id: "essai-1", capability: "horaires de marée (essai)",
+                        userRequest: "Olympia, à quelle heure est la marée haute ?", status: status,
+                        slug: status == "built" ? "essai_horaires_de_maree" : nil,
+                        worker: status == "built" ? "agy" : nil,
+                        requestedAt: now.addingTimeInterval(-600),
+                        buildingSince: status == "pending" ? nil : now.addingTimeInterval(-42),
+                        builtAt: status == "built" ? now : nil,
+                        failedAt: status == "failed" ? now : nil),
+                    WorkshopRequest(id: "essai-0", capability: "mettre un minuteur (essai)", status: "built",
+                                    slug: "essai_minuteur", worker: "agy"),
+                ],
+                active: ["essai_minuteur"],
+                log: [
+                    "2026-12-23T23:13:30 processing request: [horaires de marée (essai)] -> essai_horaires_de_maree",
+                    "2026-12-23T23:13:30 worker agy (essai) starting",
+                    status == "failed"
+                        ? "2026-12-23T23:14:20 worker agy candidate rejected: import interdit: subprocess"
+                        : "2026-12-23T23:14:20 worker agy (essai) exited rc=0; tail: Limite : aucune source de marée réelle n'a été interrogée.",
+                    status == "built"
+                        ? "2026-12-23T23:14:21 candidate 'essai_horaires_de_maree' built by agy (committed=True)"
+                        : "2026-12-23T23:14:21 notify: sent",
+                ]))
+        }
         if let amplitude = environment["OLYMPIA_TEST_AMPLITUDE"].flatMap(Double.init) {
             SoundLevel.shared.simulate(amplitude)
         }

@@ -515,7 +515,11 @@ Suivi des améliorations progressives. Mis à jour à chaque session de travail.
     (c) **nouveau canal acoustique** → vérifier les scores locuteur et, si
     besoin, top-up des profils sur ce canal (règle de l'item 14) ; (d) fait le 23/12 : toucher la
     boule coupe la voix côté serveur (`client-message` `interrupt` dans
-    `bot.py`), vérifié sur l'iPad mini en session audio réelle ; (e) signature : profil
+    `bot.py`), vérifié sur l'iPad mini en session audio réelle ;
+    (f) fait le 23/12 : l'atelier dans l'app (étoile sur la boule, pastille,
+    feuille avec Construire / Activer / Écarter ; nouveau
+    `POST /api/workshop/build`), reste à voir une vraie construction en
+    direct ; (e) signature : profil
     gratuit = build à réinstaller tous les 7 jours. Voir `ios/README.md` et
     `docs/DECISIONS.md` 2026-12-23. Analyse d'origine du 06/09, toujours
     valable sur les plafonds : gains réels mais

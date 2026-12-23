@@ -9,6 +9,7 @@ struct MainScreen: View {
 
     var body: some View {
         @Bindable var model = model
+        @Bindable var workshop = model.workshop
         GeometryReader { proxy in
             Group {
                 if proxy.size.width >= 700 {
@@ -22,6 +23,9 @@ struct MainScreen: View {
         .background(Color.black.ignoresSafeArea())
         .sheet(isPresented: $model.showSettings, onDismiss: model.settingsClosed) {
             SettingsSheet()
+        }
+        .sheet(isPresented: $workshop.showSheet) {
+            WorkshopSheet()
         }
         .alert("Certificat du serveur inconnu", isPresented: Binding(
             get: { model.certificateToApprove != nil },
@@ -56,6 +60,14 @@ struct MainScreen: View {
                     OrbCaption()
                         .frame(height: 24)
                 }
+                // Hung under the caption without moving the orb when it
+                // comes and goes.
+                .overlay(alignment: .bottom) {
+                    WorkshopChip()
+                        .frame(width: max(120, stageWidth - 48))
+                        .alignmentGuide(.bottom) { $0[.top] - 14 }
+                }
+                .animation(.easeInOut(duration: 0.3), value: model.workshop.state?.open.isEmpty ?? true)
                 VStack(alignment: .leading, spacing: 10) {
                     Spacer()
                     ButtonRow()
@@ -102,6 +114,8 @@ struct MainScreen: View {
                 OrbCaption()
                     .frame(height: 22)
                 if !typing {
+                    WorkshopChip()
+                        .padding(.horizontal, 20)
                     ButtonRow()
                     StatusLine()
                 }
@@ -116,7 +130,7 @@ struct MainScreen: View {
     }
 
     private func orbButton(side: CGFloat) -> some View {
-        Orb(state: model.orb)
+        Orb(state: model.orb, cue: model.workshop.cue)
             .frame(width: side, height: side)
             .contentShape(Circle())
             .onTapGesture { model.orbTapped() }

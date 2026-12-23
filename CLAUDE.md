@@ -17,7 +17,9 @@ the English one. Plugins speak via `lang_profile.phrase(key, params.llm)`.
 **Native client (since 2026-12-23):** `ios/` holds "Olympia", an iPhone/iPad
 app that speaks the same SmallWebRTC + RTVI contract as `static/index.html`
 (see `ios/README.md`), plus one message of its own: the `interrupt`
-client-message handled in `bot.py` (touch the orb to cut her off). A change to the RTVI messages, the `gate-decision`
+client-message handled in `bot.py` (touch the orb to cut her off). It also reads and
+acts on the workshop through `/api/workshop` (same JSON as the dashboard, plus
+`POST /api/workshop/build`, added for the app). A change to the RTVI messages, the `gate-decision`
 reason strings or `/api/offer` must be mirrored there (`ios/OlympiaCore`).
 
 ## Read these before making changes

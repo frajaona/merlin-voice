@@ -18,6 +18,7 @@ import os
 import re
 import secrets
 import subprocess
+import sys
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -214,6 +215,45 @@ async def approve(body: dict):
     # Plugins are rescanned at the start of each conversation; an ongoing
     # session picks it up on the next connection.
     return {"ok": True, "plugin": target.name}
+
+
+def _launch_workshop(ts: str):
+    """Start workshop.py for one request, detached: the launch the build_skill
+    plugin does, with the request named."""
+    with open(workshop.LOG_FILE, "a") as log_file:
+        subprocess.Popen(
+            [sys.executable, str(REPO / "workshop.py"), ts],
+            cwd=REPO, stdout=log_file, stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+
+
+@router.post("/build")
+async def build(body: dict):
+    """Start building a pending request, by its `ts` id. Same as asking
+    Olympia to launch the build; pressing the button is the explicit
+    confirmation build_skill requires (a build spends cloud model quota).
+    One build at a time."""
+    ts = str(body.get("ts", ""))
+
+    def check():
+        requests = workshop.load_requests()
+        entry = next((r for r in requests if r.get("ts") == ts), None)
+        if entry is None:
+            raise HTTPException(status_code=404, detail="demande introuvable")
+        if any(r.get("status") == "building" for r in requests):
+            raise HTTPException(status_code=409, detail="une construction est déjà en cours")
+        if entry.get("status") != "pending":
+            raise HTTPException(status_code=409, detail="cette demande n'est plus en attente")
+        return entry
+
+    entry = await asyncio.to_thread(check)
+    try:
+        await asyncio.to_thread(_launch_workshop, ts)
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"atelier impossible à lancer: {e}")
+    logger.info(f"workshop build launched from the dashboard API: [{entry.get('capability')}]")
+    return {"ok": True, "building": entry.get("capability")}
 
 
 @router.post("/dismiss")

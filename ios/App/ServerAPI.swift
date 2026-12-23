@@ -38,7 +38,7 @@ enum LinkError: Error, Equatable {
 }
 
 /// The bot's HTTP surface: `/api/offer` (WebRTC signalling), `/api/stop`,
-/// `/api/resume`. The Bearer token only ever travels over a connection whose
+/// `/api/resume`, `/api/workshop`. The Bearer token only ever travels over a connection whose
 /// certificate iOS trusts, or whose exact certificate the user approved in
 /// the app (the Mac serves a locally-issued certificate, see `cert.pem`).
 final class ServerAPI: NSObject, URLSessionDelegate, @unchecked Sendable {
@@ -121,6 +121,14 @@ final class ServerAPI: NSObject, URLSessionDelegate, @unchecked Sendable {
 
     @discardableResult
     func post(base: URL, path: String, token: String, body: [String: Any]?) async throws -> [String: Any] {
+        try await send("POST", base: base, path: path, token: token, body: body)
+    }
+
+    func get(base: URL, path: String, token: String) async throws -> [String: Any] {
+        try await send("GET", base: base, path: path, token: token, body: nil)
+    }
+
+    private func send(_ method: String, base: URL, path: String, token: String, body: [String: Any]?) async throws -> [String: Any] {
         guard let url = URL(string: path, relativeTo: base) else { throw LinkError.notConfigured }
         let host = "\(base.host ?? "?"):\(base.port ?? ServerAddress.defaultPort)"
         lock.withLock {
@@ -129,7 +137,7 @@ final class ServerAPI: NSObject, URLSessionDelegate, @unchecked Sendable {
         }
 
         var request = URLRequest(url: url)
-        request.httpMethod = "POST"
+        request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")

@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct OlympiaApp: App {
     @State private var model = DialogueModel()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -13,6 +14,10 @@ struct OlympiaApp: App {
                     #if DEBUG
                     model.applyTestHooks()
                     #endif
+                    model.workshop.setVisible(scenePhase == .active)
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    model.workshop.setVisible(phase == .active)
                 }
         }
     }

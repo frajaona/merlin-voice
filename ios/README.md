@@ -59,6 +59,8 @@ Sur un appareil réel, les mêmes variables passent par
 `OLYMPIA_TEST_LEVELS=1` écrit chaque seconde les niveaux micro / voix et l'état
 de la session audio dans le journal de l'appareil (lignes `OLYMPIA …`) ;
 `OLYMPIA_TEST_RAWMIC=1` mesure d'abord le micro brut, hors WebRTC.
+`OLYMPIA_TEST_WORKSHOP=building|ready|failed|queued` montre un atelier factice
+(étoile, pastille, feuille) sans lancer de vraie construction.
 
 `OLYMPIA_TEST_TEXT="…"` envoie un message écrit silencieux une fois connecté
 (avec `OLYMPIA_TEST_CUT_AFTER=1.5` : réponse à voix haute, coupée après 1,5 s) ;

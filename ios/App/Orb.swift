@@ -3,8 +3,8 @@ import SwiftUI
 
 // The orb: a turning cloud of linked points, three dashed rings and a glow,
 // drawn frame by frame in a Canvas — no image, no asset. Design and values
-// from Toké's Atlas Studio write-up (2026-12-23), §3; the privacy look is
-// Olympia's own.
+// from Toké's Atlas Studio write-up (2026-12-23), §3; the privacy look and
+// the workshop star are Olympia's own.
 
 /// A colour as plain numbers, so two looks can be blended per frame.
 struct RGB: Equatable {
@@ -92,7 +92,21 @@ final class OrbAnimator {
     private(set) var breath = 0.0
     private(set) var level = 0.0
 
-    func advance(to now: TimeInterval, target: OrbLook, rawLevel: Double, speaking: Bool) {
+    // The workshop star (Olympia's own addition to the orb).
+    /// 0 absent … 1 on its orbit.
+    private(set) var starPresence = 0.0
+    /// Fading out, as opposed to arriving.
+    private(set) var starLeaving = false
+    /// 0 travelling … 1 parked.
+    private(set) var starSettle = 0.0
+    private(set) var starAngle = OrbAnimator.starPark
+
+    /// Where the star waits once a tool is ready: upper right.
+    static let starPark = -Double.pi / 4
+    /// One unhurried turn of the outer orbit in twenty-six seconds.
+    private static let starCruise = 2 * Double.pi / 26
+
+    func advance(to now: TimeInterval, target: OrbLook, rawLevel: Double, speaking: Bool, cue: WorkshopCue) {
         let dt = min(0.1, max(0, now - (last ?? now)))
         if last == nil { look = target }
         last = now
@@ -107,31 +121,78 @@ final class OrbAnimator {
         // Fast attack, slow release.
         let wanted = min(1, max(0, rawLevel))
         level += (wanted - level) * (1 - exp(-dt / (wanted > level ? 0.035 : 0.28)))
+        advanceStar(dt, cue)
+    }
+
+    /// Building: the star is captured from outside, then circles the outer
+    /// orbit. Ready: it slows down and stops at its place. Gone: it falls
+    /// into the orb.
+    private func advanceStar(_ dt: Double, _ cue: WorkshopCue) {
+        let wanted = cue == .none ? 0.0 : 1.0
+        if wanted > starPresence {
+            // A new star arrives with a third of a turn still ahead of it.
+            if starPresence == 0 { starAngle = Self.starPark - 2.1 }
+            starLeaving = false
+        } else if wanted < starPresence {
+            starLeaving = true
+        }
+        starPresence += (wanted - starPresence) * (1 - exp(-dt / 0.7))
+        if abs(wanted - starPresence) < 0.002 { starPresence = wanted }
+        starSettle += ((cue == .ready ? 1 : 0) - starSettle) * (1 - exp(-dt / 0.8))
+
+        var speed = Self.starCruise
+        if cue == .ready {
+            var ahead = (Self.starPark - starAngle).truncatingRemainder(dividingBy: 2 * .pi)
+            if ahead < 0 { ahead += 2 * .pi }
+            // Already there: rounding must not send it round again.
+            if ahead > 2 * .pi - 0.05 { ahead = 0 }
+            speed = min(speed, ahead * 1.3)
+        }
+        starAngle += dt * speed
     }
 }
 
 struct Orb: View {
     var state: OrbState
+    /// What the workshop is doing, shown as a star on the outer orbit.
+    var cue: WorkshopCue = .none
 
     @State private var animator = OrbAnimator()
     private let geometry = OrbGeometry.standard
 
+    /// The canvas is larger than the orb by this share of its side on each
+    /// edge, so the star can arrive from beyond the outer ring.
+    private static let overflow = 0.12
+
     var body: some View {
-        TimelineView(.animation) { timeline in
-            Canvas(rendersAsynchronously: false) { context, size in
-                let now = timeline.date.timeIntervalSinceReferenceDate
-                animator.advance(
-                    to: now,
-                    target: .of(state),
-                    rawLevel: SoundLevel.shared.level(for: state, at: now),
-                    speaking: state == .speaking)
-                draw(&context, size)
+        GeometryReader { proxy in
+            TimelineView(.animation) { timeline in
+                Canvas(rendersAsynchronously: false) { context, size in
+                    let now = timeline.date.timeIntervalSinceReferenceDate
+                    animator.advance(
+                        to: now,
+                        target: .of(state),
+                        rawLevel: SoundLevel.shared.level(for: state, at: now),
+                        speaking: state == .speaking,
+                        cue: cue)
+                    draw(&context, size)
+                }
             }
+            .padding(-min(proxy.size.width, proxy.size.height) * Self.overflow)
         }
         .aspectRatio(1, contentMode: .fit)
         .accessibilityElement()
         .accessibilityLabel("Olympia")
+        .accessibilityValue(cueDescription)
         .accessibilityAddTraits(.isButton)
+    }
+
+    private var cueDescription: String {
+        switch cue {
+        case .none: return ""
+        case .building: return "un outil est en construction"
+        case .ready: return "un outil attend ton feu vert"
+        }
     }
 
     private struct Ring {
@@ -146,7 +207,7 @@ struct Orb: View {
     ]
 
     private func draw(_ context: inout GraphicsContext, _ size: CGSize) {
-        let side = Double(min(size.width, size.height))
+        let side = Double(min(size.width, size.height)) / (1 + 2 * Self.overflow)
         guard side > 8 else { return }
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
         let look = animator.look
@@ -244,6 +305,69 @@ struct Orb: View {
                                    lineCap: ring.round ? .round : .butt,
                                    dash: [ring.dash * scale, ring.gap * scale]))
         }
+
+        drawStar(&context, center: center, side: side, scale: scale, glow: look.glow)
+    }
+
+    /// Warm white, a colour no state uses: the star is about the workshop,
+    /// not about the conversation.
+    private static let starGold = RGB(0xFFD479)
+
+    private func drawStar(_ context: inout GraphicsContext, center: CGPoint, side: Double, scale: Double, glow: Double) {
+        let presence = animator.starPresence
+        guard presence > 0.01 else { return }
+        let eased = presence * presence * (3 - 2 * presence)
+        let orbit = side * Self.rings[0].radius
+        // Arriving: pulled in from outside, onto the orbit. Leaving: falling
+        // into the orb.
+        let radius = animator.starLeaving
+            ? orbit - side * 0.20 * (1 - eased)
+            : orbit + side * 0.085 * (1 - eased)
+        let angle = animator.starAngle
+        let settle = animator.starSettle
+        let alpha = eased * glow
+
+        func point(at angle: Double, _ radius: Double) -> CGPoint {
+            CGPoint(x: center.x + cos(angle) * radius, y: center.y + sin(angle) * radius)
+        }
+        func disc(_ centre: CGPoint, _ r: Double) -> Path {
+            Path(ellipseIn: CGRect(x: centre.x - r, y: centre.y - r, width: r * 2, height: r * 2))
+        }
+
+        // The trail, while it travels.
+        let trail = 1 - settle
+        if trail > 0.03 {
+            for step in 1...24 {
+                let fade = 1 - Double(step) / 25
+                context.fill(disc(point(at: angle - Double(step) * 0.019, radius), (0.5 + 1.8 * fade) * scale),
+                             with: .color(Self.starGold.color(0.7 * fade * fade * trail * alpha)))
+            }
+        }
+
+        // Parked, it twinkles.
+        let twinkle = 0.5 + 0.5 * sin(animator.time * 2.6)
+        let position = point(at: angle, radius)
+        let halo = (13 + 6 * settle * twinkle) * scale
+        context.fill(disc(position, halo), with: .radialGradient(
+            Gradient(stops: [
+                .init(color: Self.starGold.color((0.42 + 0.25 * settle * twinkle) * alpha), location: 0),
+                .init(color: Self.starGold.color(0.10 * alpha), location: 0.45),
+                .init(color: Self.starGold.color(0), location: 1),
+            ]),
+            center: position, startRadius: 0, endRadius: halo))
+
+        // Four points, slowly turning.
+        let long = (6.6 + 2.2 * settle * twinkle) * scale
+        let turn = animator.time * 0.2
+        var star = Path()
+        for corner in 0..<8 {
+            let reach = corner.isMultiple(of: 2) ? long : long * 0.30
+            let direction = turn + Double(corner) * .pi / 4
+            let vertex = CGPoint(x: position.x + cos(direction) * reach, y: position.y + sin(direction) * reach)
+            if corner == 0 { star.move(to: vertex) } else { star.addLine(to: vertex) }
+        }
+        star.closeSubpath()
+        context.fill(star, with: .color(Self.starGold.mixed(with: RGB(0xFFFFFF), 0.65).color(alpha)))
     }
 }
 

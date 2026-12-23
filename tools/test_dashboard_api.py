@@ -129,6 +129,42 @@ def test_dismiss():
     print("ok: dismiss endpoint")
 
 
+def test_build():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        client = make_client(tmp, lambda slug: Path(f"plugins/{slug}.py"))
+        launched = []
+        orig = dashboard_api._launch_workshop
+        dashboard_api._launch_workshop = launched.append
+        try:
+            workshop.save_requests([
+                {"ts": "T1", "capability": "a", "status": "pending"},
+                {"ts": "T2", "capability": "b", "status": "pending"},
+                {"ts": "T3", "capability": "c", "status": "built", "slug": "c_skill"},
+            ])
+            # No token, unknown ts, not pending -> nothing launched
+            assert client.post("/api/workshop/build", json={"ts": "T2"}).status_code == 401
+            assert client.post("/api/workshop/build", headers=auth(), json={"ts": "nope"}).status_code == 404
+            assert client.post("/api/workshop/build", headers=auth(), json={"ts": "T3"}).status_code == 409
+            assert launched == []
+            # The request named is the one launched, not the oldest
+            resp = client.post("/api/workshop/build", headers=auth(), json={"ts": "T2"})
+            assert resp.status_code == 200 and resp.json()["building"] == "b"
+            assert launched == ["T2"]
+            # One build at a time
+            requests = workshop.load_requests()
+            requests[1]["status"] = "building"
+            workshop.save_requests(requests)
+            assert client.post("/api/workshop/build", headers=auth(), json={"ts": "T1"}).status_code == 409
+            assert launched == ["T2"]
+            # workshop.py builds the request it is given, never another one
+            assert workshop.process_one("nope") is False
+            assert [r["status"] for r in workshop.load_requests()] == ["pending", "building", "built"]
+        finally:
+            dashboard_api._launch_workshop = orig
+    print("ok: build endpoint")
+
+
 def test_stop_endpoint():
     """POST /api/stop: token-gated, scoped to one enrolled person's session."""
 
@@ -261,6 +297,7 @@ if __name__ == "__main__":
     test_workshop_state()
     test_approve()
     test_dismiss()
+    test_build()
     test_stop_endpoint()
     test_resume_endpoint()
     test_sonos_refresh()

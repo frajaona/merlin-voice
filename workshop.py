@@ -208,9 +208,12 @@ def commit_candidate(slug: str) -> bool:
         return False
 
 
-def process_one() -> bool:
+def process_one(ts: str | None = None) -> bool:
+    """Build one pending request: the one whose id is `ts` (the dashboard and
+    the app name the request they launch), else the oldest."""
     requests = load_requests()
-    pending = next((r for r in requests if r.get("status") == "pending"), None)
+    pending = next((r for r in requests if r.get("status") == "pending"
+                    and (ts is None or r.get("ts") == ts)), None)
     if pending is None:
         log("no pending request")
         return False
@@ -272,4 +275,4 @@ def process_one() -> bool:
 
 
 if __name__ == "__main__":
-    process_one()
+    process_one(sys.argv[1] if len(sys.argv) > 1 else None)
