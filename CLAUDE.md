@@ -14,6 +14,12 @@ fillers). The `fr` profile is the historical calibrated configuration; `en`
 keeps the French zipformer (hears "Olympia" said the French way) and adds
 the English one. Plugins speak via `lang_profile.phrase(key, params.llm)`.
 
+**Native client (since 2026-12-23):** `ios/` holds "Olympia", an iPhone/iPad
+app that speaks the same SmallWebRTC + RTVI contract as `static/index.html`
+(see `ios/README.md`), plus one message of its own: the `interrupt`
+client-message handled in `bot.py` (touch the orb to cut her off). A change to the RTVI messages, the `gate-decision`
+reason strings or `/api/offer` must be mirrored there (`ios/OlympiaCore`).
+
 ## Read these before making changes
 
 - `ROADMAP.md` — improvement backlog: done / to-do / known ceilings.

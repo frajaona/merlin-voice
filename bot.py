@@ -616,6 +616,13 @@ async def run_bot(webrtc_connection: SmallWebRTCConnection, lang: str = "fr"):
     # turn (VoiceGate pushes the counterpart LLMConfigureOutputFrame).
     @worker.rtvi.event_handler("on_client_message")
     async def on_client_message(rtvi, message):
+        # "Touch the orb to cut her off" (native app, 2026-12-23): stops the
+        # answer in flight, like a spoken barge-in, without the privacy hold
+        # that /api/stop adds. The data channel is behind the Bearer token.
+        if message.type == "interrupt":
+            logger.info("client interrupt (data channel)")
+            await rtvi.interrupt_bot()
+            return
         if message.type != "chat":
             return
         data = message.data if isinstance(message.data, dict) else {}

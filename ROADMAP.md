@@ -499,7 +499,26 @@ Suivi des améliorations progressives. Mis à jour à chaque session de travail.
     Wyoming/satellite dans bot.py pour que voice_guard garde l'audio brut.
     Nouveau micro = nouveau canal → top-up du profil sur ce micro requis.
 
-15. **Client natif iOS/iPadOS (lead PARQUÉ le 06/09)** : gains réels mais
+15. **Client natif iOS/iPadOS — ROUVERT le 23/12 à la demande de Fred, v0
+    construite (`ios/`, app « Olympia »), tour vocal réel validé par Fred
+    sur appareil le 23/12.** Même protocole que le dashboard (SmallWebRTC + RTVI),
+    serveur inchangé. Boule reprise de l'Atlas Studio de Toké. Fait : cœur
+    testé (`swift test`, 25 tests), session réelle au simulateur sans audio
+    (certificat approuvé, token, offre/réponse, ICE, `client-ready`, chat
+    écrit silencieux → réponse au fil), reconnexion automatique, build signé
+    et installé sur les deux iPad. Sur iPad mini réel (23/12) : voix jouée,
+    session tenue en arrière-plan et écran verrouillé, micro
+    muet pendant l'essai automatisé (état de l'iPad), puis tour vocal réel
+    réussi par Fred. **Reste à regarder à l'usage** : (a) scores locuteur et
+    annulation d'écho sur ce canal ;
+    (b) tenue en arrière-plan sur une longue durée (testé 55 s) ;
+    (c) **nouveau canal acoustique** → vérifier les scores locuteur et, si
+    besoin, top-up des profils sur ce canal (règle de l'item 14) ; (d) fait le 23/12 : toucher la
+    boule coupe la voix côté serveur (`client-message` `interrupt` dans
+    `bot.py`), à confirmer en session audio réelle ; (e) signature : profil
+    gratuit = build à réinstaller tous les 7 jours. Voir `ios/README.md` et
+    `docs/DECISIONS.md` 2026-12-23. Analyse d'origine du 06/09, toujours
+    valable sur les plafonds : gains réels mais
     étroits — capture micro écran verrouillé/app en fond garantie (mode audio
     background + AVAudioSession voice-chat), maîtrise de la session audio
     (route haut-parleur/Bluetooth, AGC off, AEC matériel), PCM brut 16 kHz

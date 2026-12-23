@@ -1,0 +1,4 @@
+// Device signing. The team is personal, so it lives in an untracked file:
+//   echo 'DEVELOPMENT_TEAM = XXXXXXXXXX' > Signing.local.xcconfig
+// (the simulator needs none).
+#include? "Signing.local.xcconfig"

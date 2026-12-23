@@ -1,0 +1,59 @@
+# Olympia — native iPhone / iPad client for Merlin Voice.
+# The Xcode project is generated: `xcodegen generate` in this folder.
+name: Olympia
+options:
+  bundleIdPrefix: com.merlin
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+  developmentLanguage: fr
+
+# Local, untracked: holds DEVELOPMENT_TEAM for device builds.
+configFiles:
+  Debug: Signing.xcconfig
+  Release: Signing.xcconfig
+
+packages:
+  OlympiaCore:
+    path: OlympiaCore
+  WebRTC:
+    url: https://github.com/stasel/WebRTC.git
+    exactVersion: 159.0.0
+
+targets:
+  Olympia:
+    type: application
+    platform: iOS
+    sources:
+      - App
+    dependencies:
+      - package: OlympiaCore
+      - package: WebRTC
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.merlin.olympia
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Olympia
+        UILaunchScreen: {}
+        UIUserInterfaceStyle: Dark
+        UIBackgroundModes:
+          - audio
+        NSMicrophoneUsageDescription: Olympia t'écoute pendant une session, pour te répondre.
+        NSLocalNetworkUsageDescription: Olympia se connecte à l'assistante qui tourne sur le Mac de la maison.
+        ITSAppUsesNonExemptEncryption: false
+        UIStatusBarStyle: UIStatusBarStyleLightContent
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight

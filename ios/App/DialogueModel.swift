@@ -1,0 +1,399 @@
+import Foundation
+import Network
+import Observation
+import OlympiaCore
+import UIKit
+
+/// What the person chose, kept across launches. The token is in the Keychain.
+@MainActor
+@Observable
+final class AppSettings {
+    var server: String { didSet { defaults.set(server, forKey: "server") } }
+    var token: String { didSet { Keychain.write(token, account: "token") } }
+    /// Session language, `fr` or `en`: sent with the offer, the server builds
+    /// the whole pipeline for it.
+    var lang: String { didSet { defaults.set(lang, forKey: "lang") } }
+    /// Enrolled first name typed turns are attributed to (optional).
+    var speaker: String { didSet { defaults.set(speaker, forKey: "speaker") } }
+    /// Typed questions answered out loud, or only in the thread.
+    var speakReplies: Bool { didSet { defaults.set(speakReplies, forKey: "speakReplies") } }
+    var keepAwake: Bool { didSet { defaults.set(keepAwake, forKey: "keepAwake") } }
+    var panelOpen: Bool { didSet { defaults.set(panelOpen, forKey: "panelOpen") } }
+
+    private let defaults = UserDefaults.standard
+
+    init() {
+        defaults.register(defaults: ["lang": "fr", "speakReplies": true, "keepAwake": true, "panelOpen": true])
+        server = defaults.string(forKey: "server") ?? ""
+        token = Keychain.read("token")
+        lang = defaults.string(forKey: "lang") == "en" ? "en" : "fr"
+        speaker = defaults.string(forKey: "speaker") ?? ""
+        speakReplies = defaults.bool(forKey: "speakReplies")
+        keepAwake = defaults.bool(forKey: "keepAwake")
+        panelOpen = defaults.bool(forKey: "panelOpen")
+    }
+
+    var baseURL: URL? { ServerAddress.normalize(server) }
+    var isConfigured: Bool { baseURL != nil && !token.isEmpty }
+}
+
+/// The one observable state of the app: link ↔ dialogue ↔ screen.
+@MainActor
+@Observable
+final class DialogueModel {
+    let settings = AppSettings()
+    private(set) var dialogue = Dialogue()
+
+    private(set) var micOn = true
+    private(set) var soundOn = true
+    /// A retry is pending or running after a drop (the orb says "reconnexion").
+    private(set) var isRetrying = false
+    /// A short message under the buttons (result of Chut / Réveiller).
+    private(set) var note: String?
+    /// A certificate the server presented that nobody approved yet.
+    var certificateToApprove: String?
+    var showSettings = false
+
+    /// Test hook: shows a state without a server.
+    var orbOverride: OrbState?
+    var orb: OrbState { orbOverride ?? dialogue.orb }
+
+    private let api = ServerAPI()
+    private let link: WebRTCLink
+    private let pathMonitor = NWPathMonitor()
+    private var wantsLink = false
+    private var activeConfig: LinkConfig?
+    private var attempt = 0
+    private var connectTask: Task<Void, Never>?
+    private var retryTask: Task<Void, Never>?
+    private var tickTask: Task<Void, Never>?
+    private var noteTask: Task<Void, Never>?
+    /// The voice was cut by a touch on the orb; it returns with the next answer.
+    private var cutUntilQuiet = false
+
+    init() {
+        link = WebRTCLink(api: api)
+        link.onEvent = { [weak self] event in self?.handle(event) }
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            Task { @MainActor in self?.networkReturned() }
+        }
+        pathMonitor.start(queue: .main)
+    }
+
+    // MARK: Gestures
+
+    /// One finger on the orb. Offline: connect. Speaking: cut her off.
+    /// Microphone off: give the floor back to the voice.
+    func orbTapped() {
+        switch dialogue.orb {
+        case .offline, .error:
+            connect()
+        case .speaking:
+            // Silence the app at once, and ask the bot to stop: it answers
+            // with bot-stopped-speaking, which gives the sound back. With a
+            // server that predates the interrupt message, the app just stays
+            // silent until the sentence ends.
+            cutUntilQuiet = true
+            link.soundEnabled = false
+            link.send(RTVI.interrupt(id: "cut-\(Int(Date().timeIntervalSince1970 * 1000))"))
+        case .opening:
+            break
+        case .idle, .listening, .thinking, .privacy:
+            if !micOn { toggleMic() }
+        }
+    }
+
+    func toggleMic() {
+        micOn.toggle()
+        link.micEnabled = micOn
+    }
+
+    func toggleSound() {
+        soundOn.toggle()
+        cutUntilQuiet = false
+        link.soundEnabled = soundOn
+    }
+
+    func setLanguage(_ lang: String) {
+        guard lang != settings.lang else { return }
+        settings.lang = lang
+        if wantsLink { connect() }
+    }
+
+    // MARK: Link
+
+    func connect() {
+        guard let base = settings.baseURL, !settings.token.isEmpty else {
+            showSettings = true
+            return
+        }
+        activeConfig = LinkConfig(base: base, token: settings.token, lang: settings.lang)
+        wantsLink = true
+        attempt = 0
+        open()
+    }
+
+    func disconnect() {
+        wantsLink = false
+        isRetrying = false
+        connectTask?.cancel()
+        retryTask?.cancel()
+        link.close()
+        dialogue.linkDown()
+        refresh()
+    }
+
+    /// Settings were closed: apply what changed to a live session.
+    func settingsClosed() {
+        guard wantsLink || dialogue.orb == .error else { return }
+        guard let base = settings.baseURL, !settings.token.isEmpty else { return disconnect() }
+        if activeConfig != LinkConfig(base: base, token: settings.token, lang: settings.lang) || dialogue.orb == .error {
+            connect()
+        }
+    }
+
+    func approveCertificate() {
+        guard let fingerprint = certificateToApprove, let base = settings.baseURL else { return }
+        ServerAPI.storePin(fingerprint, for: base)
+        certificateToApprove = nil
+        connect()
+    }
+
+    private func open() {
+        guard let config = activeConfig else { return }
+        connectTask?.cancel()
+        retryTask?.cancel()
+        dialogue.linkOpening()
+        refresh()
+        connectTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.link.connect(config)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.failed(error as? LinkError ?? .unreachable(error.localizedDescription))
+            }
+        }
+    }
+
+    private func handle(_ event: WebRTCLink.Event) {
+        switch event {
+        case .up:
+            attempt = 0
+            isRetrying = false
+            link.micEnabled = micOn
+            link.soundEnabled = soundOn
+            cutUntilQuiet = false
+            dialogue.linkUp()
+        case .down:
+            failed(.timeout)
+            return
+        case .message(let message):
+            dialogue.apply(message, now: Date())
+            if cutUntilQuiet, message == .botStoppedSpeaking {
+                cutUntilQuiet = false
+                link.soundEnabled = soundOn
+            }
+        }
+        refresh()
+    }
+
+    private func failed(_ error: LinkError) {
+        link.close()
+        if error.needsAttention {
+            wantsLink = false
+            isRetrying = false
+            dialogue.linkFailed(error.message)
+            switch error {
+            case .untrustedCertificate(let fingerprint): certificateToApprove = fingerprint
+            case .unauthorized, .notConfigured: showSettings = true
+            default: break
+            }
+        } else if wantsLink {
+            // Bot restarting, Wi-Fi roam, Mac asleep: keep trying, gently.
+            attempt += 1
+            isRetrying = true
+            dialogue.linkOpening()
+            let delay = min(15, pow(2, Double(attempt - 1)))
+            retryTask?.cancel()
+            retryTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled else { return }
+                self?.open()
+            }
+        } else {
+            dialogue.linkFailed(error.message)
+        }
+        refresh()
+    }
+
+    private func networkReturned() {
+        // Waiting out a back-off while the network just came back is silly.
+        guard wantsLink, isRetrying, dialogue.orb == .opening, retryTask != nil else { return }
+        open()
+    }
+
+    // MARK: Talking to the bot
+
+    func send(_ text: String) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, dialogue.isConnected else { return }
+        link.send(RTVI.chat(
+            text: text,
+            speak: settings.speakReplies && soundOn,
+            speaker: settings.speaker.trimmingCharacters(in: .whitespaces),
+            id: "chat-\(Int(Date().timeIntervalSince1970 * 1000))"))
+        dialogue.typed(text, now: Date())
+        refresh()
+    }
+
+    /// "Olympia chut" as a button: privacy hold for the current exchange.
+    func hush() {
+        let typed = settings.speaker.trimmingCharacters(in: .whitespaces)
+        guard let speaker = dialogue.lastSpeaker ?? (typed.isEmpty ? nil : typed) else {
+            return show("Aucun échange en cours à arrêter")
+        }
+        call("/api/stop", body: ["speaker": speaker]) { json in
+            (json["stopped"] as? Int ?? 0) > 0
+                ? "Mode privé pour \(speaker)"
+                : "Aucune session active pour \(speaker)"
+        }
+    }
+
+    /// The guaranteed way out of the privacy hold.
+    func wake() {
+        call("/api/resume", body: nil) { json in
+            (json["resumed"] as? Int ?? 0) > 0 ? "Mode privé levé" : "Aucune session en mode privé"
+        }
+    }
+
+    private func call(_ path: String, body: [String: Any]?, summary: @escaping ([String: Any]) -> String) {
+        guard let base = settings.baseURL, !settings.token.isEmpty else { return }
+        let token = settings.token
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let json = try await self.api.post(base: base, path: path, token: token, body: body)
+                self.show(summary(json))
+            } catch {
+                self.show((error as? LinkError)?.message ?? error.localizedDescription)
+            }
+        }
+    }
+
+    private func show(_ text: String) {
+        note = text
+        noteTask?.cancel()
+        noteTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            self?.note = nil
+        }
+    }
+
+    // MARK: Housekeeping
+
+    /// After every change: wake up when the current transient state lapses,
+    /// and keep the screen on while a session is live.
+    private func refresh() {
+        tickTask?.cancel()
+        if let deadline = dialogue.deadline {
+            tickTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow) + 0.02))
+                guard !Task.isCancelled, let self else { return }
+                self.dialogue.tick(now: Date())
+                self.refresh()
+            }
+        }
+        UIApplication.shared.isIdleTimerDisabled = settings.keepAwake && dialogue.isConnected
+    }
+
+    // MARK: Test hooks
+
+    #if DEBUG
+    /// Looks at any state in the simulator without a server, or drives a
+    /// real session without touching the screen. Debug builds only.
+    ///
+    ///     OLYMPIA_TEST_STATE=speaking        orb state to show
+    ///     OLYMPIA_TEST_AMPLITUDE=0.6         simulated speech level, 0…1
+    ///     OLYMPIA_TEST_THREAD=1              sample conversation
+    ///     OLYMPIA_TEST_SERVER / _TOKEN       connect on launch with these
+    ///     OLYMPIA_TEST_TRUST=1               approve the server certificate
+    ///     OLYMPIA_TEST_TEXT="…"              typed (silent) once connected
+    ///     OLYMPIA_TEST_CUT_AFTER=1.5         with _TEXT: answer out loud, touch the orb after 1.5 s of speech
+    ///     OLYMPIA_TEST_NO_AUDIO=1            session without microphone or voice
+    ///     OLYMPIA_TEST_CONNECT=0             store server and token, do not connect
+    ///     OLYMPIA_TEST_LEVELS=1              log the audio levels every second
+    ///     OLYMPIA_TEST_RAWMIC=1              measure the raw microphone before connecting
+    func applyTestHooks(_ environment: [String: String] = ProcessInfo.processInfo.environment) {
+        if let amplitude = environment["OLYMPIA_TEST_AMPLITUDE"].flatMap(Double.init) {
+            SoundLevel.shared.simulate(amplitude)
+        }
+        if environment["OLYMPIA_TEST_THREAD"] == "1" {
+            var sample = Dialogue()
+            let start = Date().addingTimeInterval(-240)
+            sample.linkOpening()
+            sample.linkUp()
+            let script: [(TimeInterval, RTVIEvent)] = [
+                (0, .gateDecision(GateDecision(accepted: true, reason: "éveil", speaker: "fred", text: "Olympia, quel temps fait-il demain ?"))),
+                (0.2, .botLLMStarted),
+                (0.4, .toolStarted(id: "t1", name: "meteo")),
+                (1.6, .toolStopped(id: "t1", cancelled: false)),
+                (1.7, .botLLMStarted),
+                (2.0, .botLLMText("Demain à Bordeaux : 9 degrés le matin, 14 l'après-midi, avec des éclaircies. Pas de pluie prévue.")),
+                (2.1, .botLLMStopped),
+                (60, .gateDecision(GateDecision(accepted: false, reason: "pas d'éveil", speaker: nil, text: "et tu as pensé au pain"))),
+                (120, .gateDecision(GateDecision(accepted: true, reason: "éveil", speaker: "camille", text: "Olympia, ajoute du beurre à la liste de courses"))),
+                (120.3, .botLLMStarted),
+                (120.6, .botLLMText("C'est noté, le beurre est sur la liste.")),
+                (120.7, .botLLMStopped),
+            ]
+            for (offset, event) in script { sample.apply(event, now: start.addingTimeInterval(offset)) }
+            sample.typed("Et la liste complète ?", now: start.addingTimeInterval(200))
+            sample.apply(.botLLMStarted, now: start.addingTimeInterval(200.2))
+            sample.apply(.botLLMText("Beurre, œufs, farine, sucre vergeoise."), now: start.addingTimeInterval(200.6))
+            sample.apply(.latency(Latency(total: 1.4, stt: 0.04, llm: 0.62, tts: 0.31)), now: start.addingTimeInterval(201))
+            dialogue = sample
+        }
+        if let state = environment["OLYMPIA_TEST_STATE"].flatMap(OrbState.init(rawValue:)) {
+            orbOverride = state
+        }
+        if let server = environment["OLYMPIA_TEST_SERVER"], let token = environment["OLYMPIA_TEST_TOKEN"] {
+            settings.server = server
+            settings.token = token
+            let text = environment["OLYMPIA_TEST_TEXT"]
+            let trust = environment["OLYMPIA_TEST_TRUST"] == "1"
+            WebRTCLink.audioDisabled = environment["OLYMPIA_TEST_NO_AUDIO"] == "1"
+            WebRTCLink.logsLevels = environment["OLYMPIA_TEST_LEVELS"] == "1"
+            guard environment["OLYMPIA_TEST_CONNECT"] != "0" else { return }
+            let probesMic = environment["OLYMPIA_TEST_RAWMIC"] == "1"
+            Task { [weak self] in
+                if probesMic {
+                    for _ in 0..<3 { await MicProbe.run() }
+                }
+                self?.connect()
+                for _ in 0..<60 {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    guard let self else { return }
+                    if trust, self.certificateToApprove != nil { self.approveCertificate() }
+                    if self.dialogue.isConnected { break }
+                }
+                if let text, let self, self.dialogue.isConnected {
+                    let cutAfter = environment["OLYMPIA_TEST_CUT_AFTER"].flatMap(Double.init)
+                    self.settings.speakReplies = cutAfter != nil
+                    self.send(text)
+                    guard let cutAfter else { return }
+                    for _ in 0..<80 where self.dialogue.orb != .speaking {
+                        try? await Task.sleep(for: .milliseconds(250))
+                    }
+                    try? await Task.sleep(for: .seconds(cutAfter))
+                    if self.dialogue.orb == .speaking { self.orbTapped() }
+                }
+            }
+        }
+    }
+    #endif
+}
