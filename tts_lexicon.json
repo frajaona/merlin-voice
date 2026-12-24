@@ -1,0 +1,16 @@
+{
+  "_comment": "Respellings applied before the TTS (see tts_text.py). Left: the word or phrase as written (case ignored, whole words only). Right: how to write it so the session language reads it correctly. Plain text, not IPA. Re-read when this file changes, no restart needed.",
+  "fr": {
+    "Sonos": "Sonosse",
+    "NAS": "nasse",
+    "Gaby": "Gabi",
+    "Adele": "Adèle",
+    "Ed Sheeran": "Ed Chirane",
+    "Dream House": "Drime Haousse",
+    "iPad": "aïe-pad",
+    "iPhone": "aïfone",
+    "OpenClaw": "Opène Clô",
+    "à l'est": "à l'èste"
+  },
+  "en": {}
+}

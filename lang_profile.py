@@ -21,6 +21,7 @@ Env knobs:
     MERLIN_STOP_WORDS_EN    English transcript stop words ("stop,hush,quiet,shut,chut")
     MERLIN_VAD_STOP_SECS_EN silence that ends an English turn (1.0 — learners
                             hesitate; French keeps the calibrated 0.8)
+    MERLIN_TTS_SPEED        Kokoro speed for French (1.0; 0.95 = a little slower, untested by ear)
     MERLIN_TTS_VOICE_EN     Kokoro voice for English ("af_heart"; "bf_emma" = British)
     MERLIN_TTS_SPEED_EN     Kokoro speed for English (1.0; 0.9 = slower, untested)
     MERLIN_RAW_WAKE_EN      "0" to run only the French zipformer in English mode
@@ -153,7 +154,7 @@ FR = LangProfile(
     skill_ready_note=FR_SKILL_READY_NOTE,
     tts_voice=os.getenv("TTS_VOICE", "ff_siwis"),
     tts_language=Language.FR,
-    tts_speed=1.0,
+    tts_speed=float(os.getenv("MERLIN_TTS_SPEED", "1.0")),
     # 0.8 → 0.5 le 2026-12-15, puis ajusté à 0.65 le 2026-12-16 (docs/DECISIONS.md) :
     # 0.5 s coupait deux pauses naturelles (« Olympia… », « Cuisine et euh… séjour »).
     vad_stop_secs=float(os.getenv("MERLIN_VAD_STOP_SECS", "0.65")),

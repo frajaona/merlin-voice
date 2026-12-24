@@ -88,7 +88,8 @@ reason strings or `/api/offer` must be mirrored there (`ios/OlympiaCore`).
   (enroll on a complete profile opens a diversity top-up).
 - Tests (offline, no bot needed): `venv/bin/python tools/test_voice_guard.py`,
   `tools/test_wake_word.py` (both cover the `en` profile too),
-  `tools/test_workshop_workers.py`, `tools/test_latency_metrics.py`.
+  `tools/test_workshop_workers.py`, `tools/test_latency_metrics.py`,
+  `tools/test_tts_tuning.py` (loads Kokoro on CPU, a few seconds).
   End-to-end with the bot running: `tools/probe_rtvi.py` (`MERLIN_PROBE_LANG=en`
   for an English session).
 
@@ -98,6 +99,13 @@ See the docstrings of `voice_guard.py` (MERLIN_SPEAKER_*, MERLIN_FAMILY_MODE,
 MERLIN_REQUIRE_WAKE, MERLIN_FOLLOWUP/QUESTION_SECS, MERLIN_STT_ENGINE,
 MERLIN_PARAKEET_MODEL, MERLIN_STT_*), `bot.py`
 (MERLIN_RAW_WAKE, LLM_*) and `lang_profile.py` (MERLIN_STOP_WORDS[_EN],
-MERLIN_VAD_STOP_SECS[_EN], MERLIN_TTS_VOICE_EN, MERLIN_TTS_SPEED_EN,
-MERLIN_RAW_WAKE_EN). Defaults are the calibrated values from
-`docs/DECISIONS.md`.
+MERLIN_VAD_STOP_SECS[_EN], MERLIN_TTS_VOICE_EN, MERLIN_TTS_SPEED[_EN],
+MERLIN_RAW_WAKE_EN), `tts_tuning.py` (MERLIN_KOKORO_THREADS,
+MERLIN_TTS_CLAUSE_*, MERLIN_TTS_SENTENCE_PAUSE_MS) and `tts_text.py`
+(MERLIN_TTS_NORMALIZE, MERLIN_TTS_LEXICON). Defaults are the calibrated
+values from `docs/DECISIONS.md`.
+
+A word Olympia mispronounces: add a respelling to `tts_lexicon.json`
+("Sonos": "Sonosse" — plain text, not IPA; re-read on change, no restart).
+What is spoken is prepared in `tts_text.py` just before phonemization; the
+text in the pipeline, the transcripts and the echo filter stays the original.
