@@ -18,16 +18,17 @@ SCHEMA = FunctionSchema(
     name="request_feature",
     description=(
         "À appeler UNIQUEMENT quand l'utilisateur demande une action qu'aucun outil "
-        "existant ne permet encore de faire (gérer une liste de courses, envoyer un "
-        "e-mail, consulter un agenda, prendre une note...). Ne l'appelle jamais si "
-        "un outil disponible couvre déjà la demande. Enregistre la demande pour qu'un "
-        "nouvel outil soit développé. N'annonce jamais une action comme effectuée "
+        "existant ne permet encore de faire (ex : horaires de train SNCF, menu de la "
+        "cantine, horaires de marée, piloter un appareil non géré...). Ne l'appelle "
+        "jamais si un outil disponible couvre déjà la demande (listes, mémoire, "
+        "OpenClaw, Sonos, lumières, météo, minuteur). Enregistre la demande pour "
+        "qu'un nouvel outil soit développé. N'annonce jamais une action comme effectuée "
         "sans outil pour la faire réellement."
     ),
     properties={
         "capability": {
             "type": "string",
-            "description": "La capacité manquante, en une phrase (ex : 'gérer une liste de courses').",
+            "description": "La capacité manquante, en une phrase (ex : 'consulter les horaires de marée').",
         },
         "user_request": {
             "type": "string",
@@ -36,6 +37,21 @@ SCHEMA = FunctionSchema(
     },
     required=["capability"],
 )
+
+
+def _mirror_to_family_brain(entry: dict):
+    """Best-effort mirror into the shared Family Brain backlog (never blocks/raises)."""
+    try:
+        from plugins._brain_common import get_brain
+        get_brain().log_improvement(
+            title=entry.get("capability", ""),
+            detail=f"Demande vocale : « {entry.get('user_request', '')} »",
+            target="merlin",
+            source="voice",
+            actor="fred",
+        )
+    except Exception as e:
+        logger.debug(f"request_feature brain mirror skipped: {e}")
 
 
 async def handler(params: FunctionCallParams):
@@ -50,6 +66,7 @@ async def handler(params: FunctionCallParams):
         REQUESTS_FILE.parent.mkdir(exist_ok=True)
         with open(REQUESTS_FILE, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        _mirror_to_family_brain(entry)
 
         await params.result_callback({
             "logged": True,

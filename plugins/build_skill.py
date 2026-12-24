@@ -28,7 +28,7 @@ SCHEMA = FunctionSchema(
             "type": "string",
             "description": (
                 "Quelques mots de la capacité à fabriquer, pour retrouver la demande "
-                "(ex : 'liste de courses'). Vide = la demande en attente la plus ancienne."
+                "(ex : 'horaires de marée'). Vide = la demande en attente la plus ancienne."
             ),
         },
     },

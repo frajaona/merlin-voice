@@ -175,10 +175,21 @@ MAX_HISTORY_MSGS = int(os.getenv("MERLIN_MAX_HISTORY_MSGS", "40"))
 # TTS voice, system prompt and the other language-bound values live in
 # lang_profile.py (TTS_VOICE env still selects the French voice).
 
+def _household_brief_note() -> str:
+    """Compact household snapshot from the shared Family Brain (static per session)."""
+    try:
+        from plugins._brain_common import household_brief
+        brief = household_brief()
+        return f"\n\n{brief}\n" if brief else ""
+    except Exception:
+        return ""
+
+
 def _system_prompt(profile: lang_profile.LangProfile = lang_profile.FR) -> str:
     now = datetime.date.today()
     return (
         profile.system_prompt.format(current_date=profile.date_fn(now))
+        + _household_brief_note()
         + _skill_ready_note(profile)
     )
 
@@ -242,17 +253,21 @@ class UserTranscriptLogger(FrameProcessor):
     a "[clavier]" prefix so STT tuning can filter them out.
     """
 
-    def __init__(self, session_id: str, lang: str = "fr"):
+    def __init__(self, session_id: str, lang: str = "fr", llm=None):
         super().__init__()
         self._session_id = session_id
         self._lang = lang
+        self._llm = llm
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
         if isinstance(frame, TranscriptionFrame):
+            speaker = getattr(frame, "speaker_name", None)
+            if self._llm is not None:
+                self._llm.merlin_speaker = speaker
             await asyncio.to_thread(
                 TRANSCRIPTS.append, self._session_id, "user", frame.text,
-                getattr(frame, "speaker_name", None), self._lang,
+                speaker, self._lang,
             )
         elif isinstance(frame, LLMMessagesAppendFrame):
             for m in frame.messages:
@@ -477,9 +492,10 @@ async def run_bot(webrtc_connection: SmallWebRTCConnection, lang: str = "fr"):
 
     tts.run_tts = _run_tts_tracking
 
-    # Plugins read the session language off the LLM service for their
-    # spoken fillers (lang_profile.phrase).
+    # Plugins read the session language and verified speaker off the LLM service
+    # (lang_profile.phrase, plugins/_brain_common.current_speaker).
     llm.merlin_lang = profile.code
+    llm.merlin_speaker = None
 
     # Rescan plugins per conversation so freshly approved skills load without
     # a restart (mid-session activation is handled by the approve_skill tool).
@@ -530,7 +546,7 @@ async def run_bot(webrtc_connection: SmallWebRTCConnection, lang: str = "fr"):
         vad,
         stt,
         voice_gate,
-        UserTranscriptLogger(session_id, profile.code),
+        UserTranscriptLogger(session_id, profile.code, llm=llm),
         aggregators.user(),
         HistoryTrimmer(),
         llm,
@@ -629,6 +645,14 @@ async def run_bot(webrtc_connection: SmallWebRTCConnection, lang: str = "fr"):
         text = str(data.get("text", "")).strip()
         if not text:
             return
+        # Dashboard/app typed chat fails closed to "family" when no explicit
+        # speaker or verified voice activator is present, so household members
+        # typing in the app cannot inherit Fred's private OpenClaw/Brain scope.
+        llm.merlin_speaker = (
+            data.get("speaker")
+            or gate_core.activator
+            or os.getenv("MERLIN_DASHBOARD_SPEAKER", "family")
+        )
         await rtvi.interrupt_bot()
         await rtvi.push_frame(LLMConfigureOutputFrame(skip_tts=not data.get("speak", True)))
         await rtvi.push_frame(
