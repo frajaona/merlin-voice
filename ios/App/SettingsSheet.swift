@@ -56,9 +56,10 @@ struct SettingsSheet: View {
                 }
 
                 Section {
+                    Toggle("Se connecter à l'ouverture de l'app", isOn: $settings.autoConnect)
                     Toggle("Garder l'écran allumé en session", isOn: $settings.keepAwake)
                 } footer: {
-                    Text("Écran verrouillé ou app en arrière-plan, la session continue : le micro et la voix restent actifs.")
+                    Text("Avec la connexion à l'ouverture, le micro s'ouvre dès que l'app démarre. Écran verrouillé ou app en arrière-plan, la session continue : le micro et la voix restent actifs.")
                 }
 
                 Section {

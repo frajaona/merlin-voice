@@ -15,6 +15,7 @@ struct OlympiaApp: App {
                     model.applyTestHooks()
                     #endif
                     model.workshop.setVisible(scenePhase == .active)
+                    model.connectOnLaunch()
                 }
                 .onChange(of: scenePhase) { _, phase in
                     model.workshop.setVisible(phase == .active)

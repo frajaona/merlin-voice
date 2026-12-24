@@ -18,18 +18,21 @@ final class AppSettings {
     /// Typed questions answered out loud, or only in the thread.
     var speakReplies: Bool { didSet { defaults.set(speakReplies, forKey: "speakReplies") } }
     var keepAwake: Bool { didSet { defaults.set(keepAwake, forKey: "keepAwake") } }
+    /// Open the session, microphone included, as soon as the app opens.
+    var autoConnect: Bool { didSet { defaults.set(autoConnect, forKey: "autoConnect") } }
     var panelOpen: Bool { didSet { defaults.set(panelOpen, forKey: "panelOpen") } }
 
     private let defaults = UserDefaults.standard
 
     init() {
-        defaults.register(defaults: ["lang": "fr", "speakReplies": true, "keepAwake": true, "panelOpen": true])
+        defaults.register(defaults: ["lang": "fr", "speakReplies": true, "keepAwake": true, "autoConnect": true, "panelOpen": true])
         server = defaults.string(forKey: "server") ?? ""
         token = Keychain.read("token")
         lang = defaults.string(forKey: "lang") == "en" ? "en" : "fr"
         speaker = defaults.string(forKey: "speaker") ?? ""
         speakReplies = defaults.bool(forKey: "speakReplies")
         keepAwake = defaults.bool(forKey: "keepAwake")
+        autoConnect = defaults.bool(forKey: "autoConnect")
         panelOpen = defaults.bool(forKey: "panelOpen")
     }
 
@@ -138,6 +141,18 @@ final class DialogueModel {
         wantsLink = true
         attempt = 0
         open()
+    }
+
+    /// The app just opened: connect without waiting for a touch, when the
+    /// person wants that and the server is known. "Déconnecter" then holds
+    /// until the next touch on the orb or the next opening of the app.
+    func connectOnLaunch() {
+        #if DEBUG
+        // A launch that sets test switches decides for itself.
+        guard !ProcessInfo.processInfo.environment.keys.contains(where: { $0.hasPrefix("OLYMPIA_TEST_") }) else { return }
+        #endif
+        guard settings.autoConnect, settings.isConfigured, !wantsLink, dialogue.orb == .offline else { return }
+        connect()
     }
 
     func disconnect() {
