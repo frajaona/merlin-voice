@@ -402,6 +402,82 @@ Suivi des améliorations progressives. Mis à jour à chaque session de travail.
   monitor 5/5 ok, sondes audio WebRTC FR+EN validées (`VAD stop → STT + TitaNet
   + VoiceGate` en ~101 ms à chaud). Voir `docs/DECISIONS.md` 2026-12-15.
 
+- **2026-12-21** — **Cerveau familial indépendant + pont OpenClaw (`~/Developer/ai/family-brain`, `plugins/_brain_common.py`, `family_lists`, `brain_search`, `brain_remember`, `ask_openclaw`)** :
+  création d'un coffre Markdown/Git indépendant d'OpenClaw (`shared/` foyer,
+  `members/<prenom>/` privé, `system/` méta/auto-amélioration) et d'une lib
+  Python zéro-dépendance (`mcp/family_brain.py` FTS5 + verrouillage `flock` +
+  ACL par acteur, et serveur MCP stdio `mcp/server.py`). Côté OpenClaw
+  (`~/.openclaw/openclaw.json`) : MCP `family-brain` (`--actor fred`),
+  `agents.entries.main.memory.search.extraPaths` evergreen sur `shared/` +
+  `members/fred/` + `system/`, `skill-workshop` en mode `propose`, endpoint
+  loopback `/v1/chat/completions` activé, et deux crons (`02:30` sync
+  `transcripts.db` + minage friction `mcp/sync_voice.py` avant Dreaming 03h00 ;
+  dimanche `18:00` bilan hebdo d'auto-amélioration). Côté Merlin Voice :
+  `bot.py` injecte `system/household_brief.md` au démarrage de session (préfixe
+  statique pour le cache `oMLX`) et propage le locuteur vérifié (`llm.merlin_speaker`)
+  aux plugins ; nouveaux plugins `family_lists`, `brain_search`, `brain_remember`,
+  `ask_openclaw` (escalade Fred-only par défaut via `MERLIN_OPENCLAW_AGENT_MAP`,
+  débloque Calendar/Gmail/Notion/Drive via Upsy) ; exemples obsolètes nettoyés
+  dans `request_feature`/`build_skill`/`approve_skill` + miroir vers `system/backlog.md`.
+  Tests : `tools/test_brain_plugins.py` (5/5), `family-brain/mcp/test_family_brain.py`
+  (5/5), `family-brain/mcp/test_sync_voice.py` (1/1). Voir `docs/DECISIONS.md` 2026-12-21.
+- **2026-12-23** — **`oMLX 0.8.6rc2` → `0.8.8` (stable)** : DMG vérifié (sha256 + signature + notarisation),
+  29 s d'indisponibilité, ancienne app gardée dans `~/.omlx/rollback/`. Banc avant/après dans la même
+  session (14 outils) : TTFT court 0,096 → 0,068 s, TTFT outil 0,376 → 0,339 s, prefill froid et
+  décodage dans le bruit, 0 fuite thinking, 0/49 Hanzi, monitor 5/5, sondes RTVI OK. `0.8.9` (sortie
+  le jour même) volontairement non prise. Un appel d'outil emballé sur ~300 à surveiller. Voir
+  `docs/DECISIONS.md` 2026-12-23.
+- **2026-12-23** — **Mistral 5 Nano (`NemoChonk-Nano-95B-A7B-Preview`) analysé et écarté du chemin chaud**
+  (thinking sans « off », 4 bits hors des 64 Go ; rien de mesuré ni téléchargé). Conditions de
+  réouverture dans `docs/DECISIONS.md` 2026-12-23.
+- **2026-12-24** — **Prononciation et rythme du TTS Kokoro (`tts_tuning.py`, `tts_text.py`,
+  `tts_lexicon.json`)** — retour de Fred : « bute sur certains mots, pas assez naturel ».
+  Quatre causes mesurées, quatre correctifs : (1) les marqueurs `(en)…(fr)` d'espeak-ng autour
+  des mots anglais étaient **prononcés** par Kokoro (47 phrases sur 1 050 de `transcripts.db` ;
+  « …ton iPad avec Spotify ou Google. » : 4,76 s → 2,90 s) → `phonemize()` maison avec
+  `language_switch="remove-flags"` ; (2) noms de la maison mal lus (Sonos → « sono », Gaby à
+  l'anglaise) → lexique de ré-écritures `tts_lexicon.json`, relu à chaud ; (3) conventions
+  écrites lues à la lettre (« 14h50 » → « quatorze ache cinquante », `km/h`, `%`, `°C`, `3,5`,
+  `€`, émojis lus à voix haute) → `tts_text.prepare_for_speech`, appliqué juste avant la
+  phonémisation (le texte du pipeline, des transcripts et du filtre d'écho ne change pas) ;
+  (4) phrases collées (~150 ms d'écart après `trim`) → `MERLIN_TTS_SENTENCE_PAUSE_MS=150` de
+  silence après un morceau qui finit une phrase. Nouveau bouton `MERLIN_TTS_SPEED` (défaut 1,0
+  inchangé). Tests : `tools/test_tts_tuning.py`. **En production depuis le redémarrage du 24/12 à
+  19:40 ; rien n'a encore été jugé à l'oreille.** Voir
+  `docs/DECISIONS.md` 2026-12-24.
+- **2026-12-24** — **Durcissement confidentialité chat clavier (`bot.py`)** :
+  `MERLIN_DASHBOARD_SPEAKER` passe du défaut `"fred"` à **`"family"`** (échec
+  sûr). Un membre du foyer qui tape dans l'app ou le dashboard sans activateur
+  vocal n'hérite plus de l'identité `fred` ni de l'accès `ask_openclaw` /
+  `members/fred/`. Testé dans `tools/test_brain_plugins.py` (5/5) +
+  `tools/test_voice_guard.py`. **Actif depuis le redémarrage du 24/12 à 19:40.**
+  Voir `docs/DECISIONS.md` 2026-12-24.
+- **2026-12-24** — **File de l'atelier : trois trous bouchés (`plugins/build_skill.py`,
+  `plugins/request_feature.py`, `skill_admin.py`, `dashboard_api.py`, `workshop.py`, et
+  `family-brain/mcp/family_brain.py`)** — constat du 23/12 : « Vas-y » après la demande de l'heure
+  a construit la vieille demande Sonos du 26/09 ; l'outil de l'heure, une fois activé, restait
+  « en attente » dans le backlog du cerveau familial ; le candidat Sonos écarté restait dans
+  `candidates/`. (1) **La voix construit la demande dont on parle** : `request_feature` laisse
+  l'id de la demande sur le service LLM, `build_skill` lance `workshop.py <ts>` ; deux demandes
+  différentes en attente et rien pour trancher → rien n'est lancé, Olympia demande laquelle.
+  (2) **Activer ou écarter ferme la ligne du backlog** (`FamilyBrain.close_improvement`, passée
+  sous « Terminées », « fait le » ou « écartée le ») ; l'activation est notée sur la demande
+  (`approved_ts`, statut `built` inchangé : rien à changer dans le dashboard ni dans l'app).
+  (3) **Écarter un candidat construit supprime ses deux fichiers** de `candidates/` et commite
+  la suppression (le code reste dans l'historique git). En passant : `workshop.py` ne réécrit
+  plus toute la file à la fin d'une construction (il écrasait une activation ou un rejet faits
+  pendant qu'il tournait). Tests : `tools/test_workshop_queue.py` (nouveau, 6 cas),
+  `tools/test_dashboard_api.py`, `family-brain/mcp/test_family_brain.py`. Rattrapage à la main :
+  ligne « Donner l'heure » fermée, fichiers du candidat Sonos supprimés (non commités).
+  **En production depuis le redémarrage du 24/12 à 19:40** (accord de Fred, une session ouverte
+  est tombée et l'app s'est reconnectée seule). Aucun tour vocal réel, et le changement d'une
+  phrase dans le schéma de `build_skill` n'a pas été mesuré sur le modèle. Même jour :
+  l'activation réécrit correctement le chemin du plugin dans le test déplacé
+  (`skill_admin.retarget_test`) ; deux tests activés cassés pour cette raison réparés
+  (`test_voir_la_meteo_d.py` depuis le 13/08, `test_donner_heure_date_actuelle.py` depuis le
+  23/12) — actif depuis le second redémarrage du 24/12 à 19:53. Voir `docs/DECISIONS.md`
+  2026-12-24.
+
 ## À faire (par ordre de valeur estimée)
 
 1. ~~Top-up du profil de Fred en conditions cuisine + musique~~ **fait 21/08
@@ -518,8 +594,9 @@ Suivi des améliorations progressives. Mis à jour à chaque session de travail.
     `bot.py`), vérifié sur l'iPad mini en session audio réelle ;
     (f) fait le 23/12 : l'atelier dans l'app (étoile sur la boule, pastille,
     feuille avec Construire / Activer / Écarter ; nouveau
-    `POST /api/workshop/build`), reste à voir une vraie construction en
-    direct ; (e) signature : profil
+    `POST /api/workshop/build`), vue en vrai par Fred le 23/12 ;
+    (g) fait le 23/12 : connexion à l'ouverture de l'app (réglage, activé
+    par défaut) ; (e) signature : profil
     gratuit = build à réinstaller tous les 7 jours. Voir `ios/README.md` et
     `docs/DECISIONS.md` 2026-12-23. Analyse d'origine du 06/09, toujours
     valable sur les plafonds : gains réels mais
@@ -664,7 +741,7 @@ Vérifié le 14/08 : ces points de la revue sont toujours ouverts.
   retirés des schémas `request_feature` / `build_skill` / `approve_skill`
   (maison FR 8/9 → **9/9**, EN apprenant **10/10**). Voir `docs/DECISIONS.md`
   2026-12-07.
-  **Mise à jour 15/12 — Basculé en production sur `oMLX 0.8.6rc2` (`oQ4e-mtp` + Lightning MTP + `Multilingual-Fix-LoRA-MLX`)** (voir « Fait » et `docs/DECISIONS.md` 2026-12-15). Tuning Ollama `draft_num_predict` 4→2 (`83 → 93,5 tok/s`) insuffisant ; `oMLX` lève les deux blocages (**21,4 Go** RAM, **0/69** fuites Hanzi, **0,363 s** TTFT outil, **0,742 s** prefill 10 k froid, **121–127 tok/s**). À suivre : monter vers `oMLX 0.8.6` stable dès sa sortie.
+  **Mise à jour 15/12 — Basculé en production sur `oMLX 0.8.6rc2` (`oQ4e-mtp` + Lightning MTP + `Multilingual-Fix-LoRA-MLX`)** (voir « Fait » et `docs/DECISIONS.md` 2026-12-15). Tuning Ollama `draft_num_predict` 4→2 (`83 → 93,5 tok/s`) insuffisant ; `oMLX` lève les deux blocages (**21,4 Go** RAM, **0/69** fuites Hanzi, **0,363 s** TTFT outil, **0,742 s** prefill 10 k froid, **121–127 tok/s**). **Mise à jour 23/12 — passé en `oMLX 0.8.8` stable** (banc avant/après sans régression, voir `docs/DECISIONS.md` 2026-12-23). À suivre : `0.8.9` après quelques jours de recul ; re-mesurer les 10 cas anglais (le cas Franglais « made AO » ne passe plus depuis le 15/12, indépendamment de la version d'`oMLX`).
 - ~~Speech-to-speech `RightNowAI/duplex-v0` (Apache 2.0, preview)~~ **écarté
   15/12** (analyse de la carte HF, rien de mesuré) : repose sur
   `Step-Audio-R1.1` (~33 B) + `Step-Audio2` via l'image vLLM CUDA de StepFun
@@ -705,6 +782,15 @@ Vérifié le 14/08 : ces points de la revue sont toujours ouverts.
   voir `docs/DECISIONS.md` 2026-08-21), puis Chatterbox Multilingual v3
   (clonage, MIT — vérifier le real-time factor sur MPS) ; Kyutai TTS 1.6B si
   Kyutai STT ; Kokoro reste le fallback derrière une env var.
+  **Mise à jour 24/12 — premier essai de Pocket TTS en français sur ce Mac** :
+  `uvx --with 'tokenizers<0.23' pocket-tts generate --language french` (voix
+  intégrée `estelle`) : 2,72 s d'audio en 0,24 s sur CPU (11× le temps réel),
+  aucun GPU. Sans l'épingle `tokenizers`, la CLI plante. Reste à faire :
+  l'écoute par Fred (qualité, non jugée), puis un service Pipecat en streaming
+  s'il passe. Avant cela, écouter Kokoro corrigé (entrée « Fait » du 24/12) :
+  le plafond de `ff_siwis`, seule voix française de Kokoro v1.0, ne se juge
+  qu'une fois les bugs de prononciation retirés. Voir `docs/DECISIONS.md`
+  2026-12-24.
 
 ## Plafond connu
 
