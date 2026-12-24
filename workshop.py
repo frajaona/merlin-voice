@@ -1,6 +1,7 @@
 """Skill workshop: turns pending feature requests into plugin candidates.
 
-Reads data/feature-requests.jsonl, hands the oldest pending request to a
+Reads data/feature-requests.jsonl, hands one pending request (the one named
+on the command line by its `ts`, else the oldest) to a
 headless coding CLI (worker chain: agy first, codex as fallback), gates the
 result (AST safety scan + generated smoke test), and leaves an inert candidate
 in candidates/ committed to git. Nothing is ever activated automatically:
@@ -74,6 +75,21 @@ def save_requests(requests: list):
     REQUESTS_FILE.write_text(
         "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in requests), encoding="utf-8"
     )
+
+
+def update_request(ts: str, **fields) -> dict | None:
+    """Re-read the file, patch the request whose id is `ts`, write it back.
+
+    A build lasts minutes: writing back the list read at its start would undo
+    an approval or a dismissal made meanwhile. Returns the patched request,
+    None if no request has this id."""
+    requests = load_requests()
+    entry = next((r for r in requests if r.get("ts") == ts), None)
+    if entry is None:
+        return None
+    entry.update(fields)
+    save_requests(requests)
+    return entry
 
 
 _SLUG_STOPWORDS = {"le", "la", "les", "un", "une", "de", "des", "du", "d", "l",
@@ -222,9 +238,18 @@ def process_one(ts: str | None = None) -> bool:
     test_path = CANDIDATES / f"test_{slug}.py"
     log(f"processing request: [{pending.get('capability')}] -> {slug}")
     CANDIDATES.mkdir(exist_ok=True)
-    pending["status"] = "building"
-    pending["building_ts"] = datetime.datetime.now().isoformat(timespec="seconds")
-    save_requests(requests)
+
+    def record(**fields):
+        # Patch this request only, on a fresh read (see update_request). A
+        # request without an id (none since 2026-08) can only be saved whole.
+        pending.update(fields)
+        if pending.get("ts") is None:
+            save_requests(requests)
+        else:
+            update_request(pending["ts"], **fields)
+
+    record(status="building",
+           building_ts=datetime.datetime.now().isoformat(timespec="seconds"))
     notify_user(f"🔨 Atelier Merlin : construction de « {pending.get('capability')} » lancée ({slug}).")
 
     outcome = None
@@ -244,20 +269,16 @@ def process_one(ts: str | None = None) -> bool:
         break
 
     if outcome is None:
-        pending["status"] = "failed"
-        pending["failed_ts"] = datetime.datetime.now().isoformat(timespec="seconds")
-        save_requests(requests)
+        record(status="failed",
+               failed_ts=datetime.datetime.now().isoformat(timespec="seconds"))
         log(f"all workers failed for '{slug}'")
         notify_user(f"❌ Atelier Merlin : échec de construction pour « {pending.get('capability')} » "
                     f"({slug}) — détails dans data/workshop.log.")
         return False
 
     committed = commit_candidate(slug)
-    pending["status"] = "built"
-    pending["slug"] = slug
-    pending["worker"] = outcome
-    pending["built_ts"] = datetime.datetime.now().isoformat(timespec="seconds")
-    save_requests(requests)
+    record(status="built", slug=slug, worker=outcome,
+           built_ts=datetime.datetime.now().isoformat(timespec="seconds"))
     with open(READY_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps({
             "slug": slug,

@@ -6,6 +6,7 @@ Uses Starlette's TestClient on a minimal app (no pipecat import, no bot).
 All file paths are redirected to a temp dir — never touches data/.
 """
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -26,6 +27,14 @@ def make_client(tmp: Path, monkeypatched_promote):
     workshop.LOG_FILE = tmp / "workshop.log"
     skill_admin.READY_FILE = tmp / "skill-ready.jsonl"
     skill_admin.promote = monkeypatched_promote
+    # A dismissal deletes the rejected candidate and closes its Family Brain
+    # backlog line: both go to the temp dir, never to this repo or the real vault.
+    skill_admin.REPO = tmp
+    vault = tmp / "brain"
+    if not vault.exists():
+        (vault / "system").mkdir(parents=True)
+        os.symlink(Path.home() / "Developer" / "ai" / "family-brain" / "mcp", vault / "mcp")
+    os.environ["FAMILY_BRAIN_PATH"] = str(vault)
 
     app = FastAPI()
     app.include_router(dashboard_api.router)
@@ -112,6 +121,15 @@ def test_dismiss():
             json.dumps({"slug": "c_skill"}) + "\n" + json.dumps({"slug": "other"}) + "\n",
             encoding="utf-8",
         )
+        (tmp / "candidates").mkdir()
+        for name in ("c_skill.py", "test_c_skill.py", "other.py"):
+            (tmp / "candidates" / name).write_text("x\n")
+        backlog = tmp / "brain" / "system" / "backlog.md"
+        backlog.write_text(
+            "# Backlog\n\n## En attente de revue\n\n"
+            "- [ ] [2026-12-23] (source: voice) [cible: merlin] c — Demande vocale : « c »\n"
+            "- [ ] [2026-12-23] (source: voice) [cible: merlin] b\n"
+            "## Terminées\n", encoding="utf-8")
         # Unknown ts, in-progress build -> refused
         assert client.post("/api/workshop/dismiss", headers=auth(), json={"ts": "nope"}).status_code == 404
         assert client.post("/api/workshop/dismiss", headers=auth(), json={"ts": "T2"}).status_code == 409
@@ -124,6 +142,12 @@ def test_dismiss():
         assert statuses == {"T1": "dismissed", "T2": "building", "T3": "dismissed"}
         ready = [json.loads(l)["slug"] for l in skill_admin.READY_FILE.read_text().splitlines()]
         assert ready == ["other"]
+        # ...its files leave candidates/ (other candidates stay)...
+        assert sorted(p.name for p in (tmp / "candidates").iterdir()) == ["other.py"]
+        # ...and its backlog line is closed as dismissed (the build in progress keeps its own).
+        head, done = backlog.read_text(encoding="utf-8").split("## Terminées")
+        assert "[cible: merlin] b" in head and "[cible: merlin] c" not in head
+        assert "- [x]" in done and "écartée le" in done
         # No token -> untouched
         assert client.post("/api/workshop/dismiss", json={"ts": "T2"}).status_code == 401
     print("ok: dismiss endpoint")

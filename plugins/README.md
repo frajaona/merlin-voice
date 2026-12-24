@@ -43,3 +43,10 @@ Activation is always a human decision:
     venv/bin/python tools/approve_skill.py <slug>   # read the code first!
 
 then restart the bot.
+
+A build asked by voice takes the request of the conversation (`build_skill`
+passes its `ts` to `workshop.py`); with two different requests waiting and
+nothing to tell them apart, nothing is built. Approving a candidate, or
+dismissing a request (dashboard or app), also closes its line in the Family
+Brain backlog; dismissing a built candidate deletes its files from
+`candidates/` (they stay in git history).

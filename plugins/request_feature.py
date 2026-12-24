@@ -66,6 +66,8 @@ async def handler(params: FunctionCallParams):
         REQUESTS_FILE.parent.mkdir(exist_ok=True)
         with open(REQUESTS_FILE, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        # « Vas-y » right after this means this request: build_skill reads it.
+        params.llm.merlin_last_request_ts = entry["ts"]
         _mirror_to_family_brain(entry)
 
         await params.result_callback({

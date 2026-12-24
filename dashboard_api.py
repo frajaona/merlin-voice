@@ -260,7 +260,9 @@ async def build(body: dict):
 async def dismiss(body: dict):
     """Dismiss a request by its `ts` id: a pending build is cancelled, a
     failed one is cleared, a built candidate is rejected (its skill-ready
-    entry is removed too, so it can't be activated by voice/CLI either).
+    entry is removed too, so it can't be activated by voice/CLI either, and
+    its files leave candidates/ — they stay in git history). The request's
+    line in the Family Brain backlog is closed as dismissed.
     A build in progress can't be dismissed."""
     ts = str(body.get("ts", ""))
 
@@ -273,6 +275,7 @@ async def dismiss(body: dict):
             raise HTTPException(status_code=409, detail="construction en cours — indéfaussable")
         if entry.get("status") == "dismissed":
             return entry  # idempotent
+        was_built = entry.get("status") == "built"
         entry["status"] = "dismissed"
         entry["dismissed_ts"] = datetime.datetime.now().isoformat(timespec="seconds")
         workshop.save_requests(requests)
@@ -285,6 +288,14 @@ async def dismiss(body: dict):
             skill_admin.READY_FILE.write_text(
                 "".join(l + "\n" for l in kept), encoding="utf-8"
             )
+        # The same capability asked twice gives the same slug: keep the files
+        # while another request still shows that candidate as built.
+        if was_built and slug and not any(
+                r.get("slug") == slug and r.get("status") == "built" for r in requests):
+            discarded = skill_admin.discard_candidate(slug)
+            if discarded["removed"]:
+                logger.info(f"rejected candidate '{slug}' removed: {discarded}")
+        skill_admin.close_backlog(entry.get("capability", ""), "dismissed")
         return entry
 
     entry = await asyncio.to_thread(do_dismiss)

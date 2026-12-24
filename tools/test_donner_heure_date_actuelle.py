@@ -1,4 +1,4 @@
-"""Test autonome : venv/bin/python candidates/test_donner_heure_date_actuelle.py (depuis la racine)."""
+"""Test autonome : venv/bin/python tools/test_donner_heure_date_actuelle.py (depuis la racine)."""
 import asyncio
 import importlib.util
 import inspect
@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT))
 
 from pipecat.adapters.schemas.function_schema import FunctionSchema  # noqa: E402
 
-PLUGIN = ROOT / "candidates" / "donner_heure_date_actuelle.py"
+PLUGIN = ROOT / "plugins" / "donner_heure_date_actuelle.py"
 spec = importlib.util.spec_from_file_location("donner_heure_date_actuelle", PLUGIN)
 plugin = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(plugin)

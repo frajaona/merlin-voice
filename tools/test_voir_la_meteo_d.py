@@ -12,7 +12,7 @@ from pipecat.adapters.schemas.function_schema import FunctionSchema
 
 async def main():
     try:
-        plugin = importlib.import_module("candidates.voir_la_meteo_d")
+        plugin = importlib.import_module("plugins.voir_la_meteo_d")
     except Exception as e:
         print(f"Failed to import plugin: {e}")
         sys.exit(1)

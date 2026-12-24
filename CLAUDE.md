@@ -88,7 +88,8 @@ reason strings or `/api/offer` must be mirrored there (`ios/OlympiaCore`).
   (enroll on a complete profile opens a diversity top-up).
 - Tests (offline, no bot needed): `venv/bin/python tools/test_voice_guard.py`,
   `tools/test_wake_word.py` (both cover the `en` profile too),
-  `tools/test_workshop_workers.py`, `tools/test_latency_metrics.py`,
+  `tools/test_workshop_workers.py`, `tools/test_workshop_queue.py`,
+  `tools/test_latency_metrics.py`,
   `tools/test_tts_tuning.py` (loads Kokoro on CPU, a few seconds).
   End-to-end with the bot running: `tools/probe_rtvi.py` (`MERLIN_PROBE_LANG=en`
   for an English session).

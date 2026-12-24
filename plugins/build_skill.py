@@ -28,7 +28,7 @@ SCHEMA = FunctionSchema(
             "type": "string",
             "description": (
                 "Quelques mots de la capacité à fabriquer, pour retrouver la demande "
-                "(ex : 'horaires de marée'). Vide = la demande en attente la plus ancienne."
+                "(ex : 'horaires de marée'). Vide = la demande dont on vient de parler."
             ),
         },
     },
@@ -36,38 +36,75 @@ SCHEMA = FunctionSchema(
 )
 
 
-def _find_pending(capability: str) -> dict | None:
+def _pending() -> list:
     if not REQUESTS_FILE.exists():
-        return None
+        return []
     entries = [json.loads(l) for l in REQUESTS_FILE.read_text(encoding="utf-8").splitlines() if l.strip()]
-    pending = [e for e in entries if e.get("status") == "pending"]
+    return [e for e in entries if e.get("status") == "pending"]
+
+
+def _cap(entry: dict) -> str:
+    return (entry.get("capability") or "").strip().lower()
+
+
+def _pick(pending: list, capability: str, last_ts: str | None) -> dict | None:
+    """The request to build, or None when it is not clear which one is meant.
+
+    Order: the requests the words name, else all of them; among those, the
+    one logged in this conversation (request_feature leaves its id on the
+    LLM service); else the only one there is (the same capability asked
+    several times counts as one: the oldest). Two different requests and no
+    way to tell: nothing is built — an old request must never be built in
+    place of the one just asked for (2026-12-23)."""
+    pool = pending
     if capability:
         needle = capability.lower()
-        matches = [e for e in pending if needle in e.get("capability", "").lower()
-                   or e.get("capability", "").lower() in needle]
-        if matches:
-            return matches[0]
-    return pending[0] if pending else None
+        named = [e for e in pending if _cap(e) and (needle in _cap(e) or _cap(e) in needle)]
+        if named:
+            pool = named
+    if last_ts:
+        mine = next((e for e in pool if e.get("ts") == last_ts), None)
+        if mine is not None:
+            return mine
+    if pool and len({_cap(e) for e in pool}) == 1:
+        return pool[0]
+    return None
 
 
 async def handler(params: FunctionCallParams):
     capability = (params.arguments.get("capability") or "").strip()
-    entry = _find_pending(capability)
-    if entry is None:
+    pending = _pending()
+    if not pending:
         await params.result_callback({
             "error": "aucune demande en attente",
             "instruction": "Dis qu'il n'y a aucune demande en attente de fabrication.",
         })
         return
+    entry = _pick(pending, capability, getattr(params.llm, "merlin_last_request_ts", None))
+    # The workshop is told which request to build by its id; without one it
+    # takes the oldest, which is only right when that is the one picked.
+    if entry is not None and not entry.get("ts") and entry is not pending[0]:
+        entry = None
+    if entry is None:
+        logger.info(f"build_skill: {len(pending)} pending requests, none designated — not building")
+        await params.result_callback({
+            "error": "plusieurs demandes en attente, impossible de savoir laquelle fabriquer",
+            "pending": [e.get("capability", "") for e in pending],
+            "instruction": (
+                "Ne lance rien. Cite les demandes en attente et demande à "
+                "l'utilisateur laquelle fabriquer."
+            ),
+        })
+        return
 
     logger.info(f"build_skill: starting workshop for [{entry.get('capability')}]")
     try:
-        log_file = open(REPO / "data" / "workshop.log", "a")
-        subprocess.Popen(
-            [sys.executable, str(REPO / "workshop.py")],
-            cwd=REPO, stdout=log_file, stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
+        with open(REPO / "data" / "workshop.log", "a") as log_file:
+            subprocess.Popen(
+                [sys.executable, str(REPO / "workshop.py")] + ([entry["ts"]] if entry.get("ts") else []),
+                cwd=REPO, stdout=log_file, stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
         await params.result_callback({
             "building": entry.get("capability"),
             "instruction": (
