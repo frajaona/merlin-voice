@@ -79,6 +79,28 @@ struct SettingsSheet: View {
                     Text("Pour comparer les animations, toutes tirées de la planche de dessin. Rubans de lumière, Verre fluide, Sphère de points, Maillage d'ondes, Bulle irisée ; Nuée de points est la première boule, avec son étoile. Couleurs Olympia (rubans et bulle) : vert à l'écoute, bleu à la recherche, rouge à la parole.")
                 }
 
+                #if os(macOS)
+                Section {
+                    Toggle("Boule flottante sur le bureau", isOn: $settings.widgetOn)
+                    Picker("Cadre", selection: $settings.ballFrame) {
+                        ForEach(BallFrame.allCases) { frame in
+                            Text(frame.title).tag(frame)
+                        }
+                    }
+                    .disabled(!settings.widgetOn)
+                    // Steps of 5 %, without the row of tick marks a stepped slider draws.
+                    Slider(value: Binding(get: { settings.ballScale },
+                                          set: { settings.ballScale = ($0 * 20).rounded() / 20 }), in: 0.5...3) {
+                        Text("Taille : \(Int((settings.ballScale * 100).rounded())) %")
+                    }
+                    .disabled(!settings.widgetOn)
+                } header: {
+                    Text("Boule flottante")
+                } footer: {
+                    Text("La boule reste au-dessus des fenêtres, sur tous les bureaux ; un clic fait ce que fait un toucher sur la boule de la fenêtre, et elle se déplace en la faisant glisser. Avec elle, un point de couleur dans la barre des menus donne l'état et ouvre le menu d'Olympia ; l'app n'est dans le Dock que quand sa fenêtre est ouverte. Anneau de métal : disque noir, liseré métal. Verre dépoli : le bureau se devine à travers. Anneau d'état : le liseré prend la couleur de l'état. Sans disque : la boule seule.")
+                }
+                #endif
+
                 Section {
                     LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
                 }

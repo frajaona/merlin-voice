@@ -3,23 +3,27 @@ import SwiftUI
 
 @main
 struct OlympiaApp: App {
+    #if os(macOS)
+    // The Mac app is a floating ball first (MacWidget.swift): the shell owns
+    // the model, so the ball and the menu-bar dot work without the window.
+    @NSApplicationDelegateAdaptor(MacShell.self) private var shell
+    private let model = MacShell.model
+    #else
     @State private var model = DialogueModel()
+    #endif
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
+        #if os(macOS)
+        macScenes
+        #else
         WindowGroup {
             MainScreen()
                 .environment(model)
                 .preferredColorScheme(.dark)
-                #if os(macOS)
-                .frame(minWidth: 440, minHeight: 620)
-                #endif
                 .task {
                     #if DEBUG
                     model.applyTestHooks()
-                    #if os(macOS)
-                    MacSnapshot.schedule()
-                    #endif
                     #endif
                     model.workshop.setVisible(scenePhase == .active)
                     model.connectOnLaunch()
@@ -28,15 +32,39 @@ struct OlympiaApp: App {
                     model.workshop.setVisible(phase == .active)
                 }
         }
-        #if os(macOS)
-        .defaultSize(width: 1180, height: 780)
-        .commands { MacCommands(model: model) }
         #endif
     }
+
+    #if os(macOS)
+    /// The window (not shown at launch while the ball is on), and the dot
+    /// in the menu bar that goes with the ball.
+    @SceneBuilder
+    private var macScenes: some Scene {
+        WindowGroup(id: MacShell.windowID) {
+            MainScreen()
+                .environment(model)
+                .preferredColorScheme(.dark)
+                .frame(minWidth: 440, minHeight: 620)
+                .background(WindowOpener())
+        }
+        .defaultSize(width: 1180, height: 780)
+        .defaultLaunchBehavior(model.settings.widgetOn ? .suppressed : .presented)
+        .restorationBehavior(.disabled)
+        .commands { MacCommands(model: model) }
+
+        MenuBarExtra(isInserted: Binding(get: { model.settings.widgetOn }, set: { model.settings.widgetOn = $0 })) {
+            BallMenu()
+                .environment(model)
+        } label: {
+            Image(nsImage: BallDot.image(model.orb))
+                .accessibilityLabel("Olympia, \(model.orb.word)")
+        }
+    }
+    #endif
 }
 
 #if os(macOS)
-/// The Mac's menu bar: Réglages… (⌘,), the orb's animation (⌘1 to ⌘5), and
+/// The window's menus: Réglages… (⌘,), the orb's animation (⌘1 to ⌘6), and
 /// in debug builds a way to look at any state without a server.
 struct MacCommands: Commands {
     let model: DialogueModel
@@ -45,6 +73,7 @@ struct MacCommands: Commands {
         CommandGroup(replacing: .appSettings) {
             Button("Réglages…") { model.showSettings = true }
                 .keyboardShortcut(",", modifiers: .command)
+            CommandOpener()
         }
         // One window, one session.
         CommandGroup(replacing: .newItem) {}
@@ -65,6 +94,14 @@ struct MacCommands: Commands {
             }
             Toggle("Grande sphère (rubans)", isOn: Binding(
                 get: { settings.orbLarge }, set: { settings.orbLarge = $0 }))
+            Divider()
+            Toggle("Boule flottante sur le bureau", isOn: Binding(
+                get: { settings.widgetOn }, set: { settings.widgetOn = $0 }))
+            Picker("Cadre de la boule flottante", selection: Binding(
+                get: { settings.ballFrame }, set: { settings.ballFrame = $0 })
+            ) {
+                ForEach(BallFrame.allCases) { Text($0.title).tag($0) }
+            }
         }
         #if DEBUG
         CommandMenu("Aperçu") {
@@ -86,36 +123,10 @@ struct MacCommands: Commands {
     }
 
     #if DEBUG
-    private static let states: [(state: OrbState, title: String)] = [
+    static let states: [(state: OrbState, title: String)] = [
         (.offline, "Hors ligne"), (.opening, "Ouverture"), (.idle, "Veille"), (.listening, "Écoute"),
         (.thinking, "Réflexion"), (.speaking, "Parole"), (.privacy, "Mode privé"), (.error, "Erreur"),
     ]
     #endif
-}
-#endif
-
-#if os(macOS) && DEBUG
-/// `OLYMPIA_TEST_SNAPSHOT=/path/to.png` writes a picture of the window a few
-/// seconds after launch (`OLYMPIA_TEST_SNAPSHOT_AFTER`, 6 by default), to
-/// look at the Mac app from a script. The Mac has no Device MCP.
-enum MacSnapshot {
-    @MainActor
-    static func schedule(_ environment: [String: String] = ProcessInfo.processInfo.environment) {
-        guard let path = environment["OLYMPIA_TEST_SNAPSHOT"] else { return }
-        let delay = environment["OLYMPIA_TEST_SNAPSHOT_AFTER"].flatMap(Double.init) ?? 6
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(delay))
-            // The main window, then any sheet over it (`to-2.png`, …).
-            let windows = NSApp.windows.filter { $0.isVisible && $0.contentView != nil }
-                .sorted { !$0.isSheet && $1.isSheet }
-            for (index, window) in windows.enumerated() {
-                guard let view = window.contentView,
-                      let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
-                view.cacheDisplay(in: view.bounds, to: bitmap)
-                let name = index == 0 ? path : path.replacingOccurrences(of: ".png", with: "-\(index + 1).png")
-                try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: name))
-            }
-        }
-    }
 }
 #endif

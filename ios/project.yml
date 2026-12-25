@@ -85,6 +85,8 @@ targets:
       properties:
         CFBundleDisplayName: Olympia
         LSApplicationCategoryType: public.app-category.utilities
+        # A floating ball and a menu-bar dot: in the Dock only while the window is open.
+        LSUIElement: true
         NSMicrophoneUsageDescription: Olympia t'écoute pendant une session, pour te répondre.
         NSLocalNetworkUsageDescription: Olympia se connecte à l'assistante qui tourne sur le Mac de la maison.
         ITSAppUsesNonExemptEncryption: false

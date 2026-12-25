@@ -103,7 +103,9 @@ final class OrbPainter {
         0.5 + 0.5 * max(-1, min(1, (strip.z[k] + strip.z[q]) * 1.5))
     }
 
-    func draw(_ context: inout GraphicsContext, _ size: CGSize, large: Bool) {
+    /// `hairline`: the thinnest line and the smallest ember, in points. A
+    /// small orb (the Mac's floating ball) would lose them otherwise.
+    func draw(_ context: inout GraphicsContext, _ size: CGSize, large: Bool, hairline: Double = 0) {
         let side = Double(min(size.width, size.height)) / (1 + 2 * Orb.overflow)
         guard side > 8 else { return }
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
@@ -192,7 +194,7 @@ final class OrbPainter {
                 let line = ribbon.warm ? look.highlight : body.mixed(with: .white, 0.4)
                 context.stroke(edge(strip, k, q, 0.47),
                                with: .color(line.light((ribbon.warm ? 0.8 : 0.35) * b * Self.sharpGain)),
-                               lineWidth: max(1.1 * scale, (ribbon.warm ? 0.04 : 0.025) * (points.w[k] + points.w[q])))
+                               lineWidth: max(1.1 * scale, hairline, (ribbon.warm ? 0.04 : 0.025) * (points.w[k] + points.w[q])))
                 if k.isMultiple(of: 4) {
                     // About the light the four pieces above carry, spread over the width.
                     glow.append(GlowPatch(
@@ -222,7 +224,7 @@ final class OrbPainter {
                 context.fill(quad(strandStrip, k, q, 0.2, 0.42),
                              with: .color(Self.gold.mixed(with: .white, 0.25 * light).light(0.36 * b * light * Self.sharpGain)))
                 context.stroke(edge(strandStrip, k, q, 0.47), with: .color(Self.gold.light(0.6 * b * Self.sharpGain)),
-                               lineWidth: max(1.1 * scale, 0.04 * (points.w[k] + points.w[q])))
+                               lineWidth: max(1.1 * scale, hairline, 0.04 * (points.w[k] + points.w[q])))
                 if k.isMultiple(of: 4) {
                     glow.append(GlowPatch(path: quad(strandStrip, k, (k + 4) % n, -0.5, 0.5),
                                           color: band, amount: b * (0.38 + 0.08 * light)))
@@ -276,7 +278,7 @@ final class OrbPainter {
                 if alpha < 0.01 { continue }
                 let x = center.x + reach * cos(phi) * radius * (1 + 0.1 * z)
                 let top = center.y + y * radius * (1 + 0.1 * z)
-                let r = ember.size * scale * 1.25 * (0.7 + 0.6 * near)
+                let r = max(hairline, ember.size * scale * 1.25 * (0.7 + 0.6 * near))
                 let color = OrbColor(r: 1, g: (120 + 100 * ember.warm) / 255, b: (50 + 80 * ember.warm) / 255)
                 context.fill(Path(ellipseIn: CGRect(x: x - r * 2.1, y: top - r * 2.1, width: r * 4.2, height: r * 4.2)),
                              with: .color(color.light(0.1 * alpha)))
@@ -348,6 +350,8 @@ struct Orb: View {
     var palette = OrbPalette.sphere
     /// Ribbons only: the sphere fills the frame the way the first orb's rings do.
     var large = false
+    /// Ribbons only: the thinnest line, in points, for a very small orb.
+    var hairline = 0.0
 
     @State private var ribbons = OrbPainter()
     @State private var dots = DotsPainter()
@@ -391,7 +395,7 @@ struct Orb: View {
                 switch style {
                 case .ribbons:
                     ribbons.animator.advance(to: now, state: state, rawLevel: level, cue: cue, palette: palette)
-                    ribbons.draw(&context, size, large: large)
+                    ribbons.draw(&context, size, large: large, hairline: hairline)
                 case .fluid, .bubble:
                     break  // Drawn by ShaderOrbView, not here.
                 case .dots:

@@ -1,0 +1,816 @@
+import OlympiaCore
+import SwiftUI
+
+// On the Mac, Olympia is a widget: a ball that floats over the desktop, with
+// a bubble above it when there is something to say and a dot in the menu bar.
+// Design: the "Mac widget" row of the canvas, 2026-12-25, after Fred's Atlas
+// Studio. The window is still there, opened from the dot's menu.
+
+/// How the floating ball is framed (Réglages → Boule flottante).
+enum BallFrame: String, CaseIterable, Identifiable {
+    /// Black disc, brushed-metal rim.
+    case metal
+    /// The desktop shows through, blurred; a light rim.
+    case glass
+    /// Black disc; the rim takes the state's colour and glows.
+    case state
+    /// The orb alone on a soft dark halo.
+    case bare
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .metal: return "Anneau de métal"
+        case .glass: return "Verre dépoli"
+        case .state: return "Anneau d'état"
+        case .bare: return "Sans disque"
+        }
+    }
+}
+
+#if os(macOS)
+import AppKit
+
+extension OrbState {
+    /// The ball is larger while someone talks, Olympia thinks or answers.
+    var inDialogue: Bool { self == .listening || self == .thinking || self == .speaking }
+
+    /// The state as a colour: the menu-bar dot, the "state" rim.
+    var signal: OrbColor {
+        switch self {
+        case .offline: return OrbColor(0x8C93A3)
+        case .opening: return OrbColor(0x8FA0BA)
+        case .idle: return OrbColor(0x8C97AB)
+        case .listening: return OrbColor(0x57ED7D)
+        case .thinking: return OrbColor(0x05AEFF)
+        case .speaking: return OrbColor(0xE0424C)
+        case .privacy: return OrbColor(0x8E6BBF)
+        case .error: return OrbColor(0xFF6A5E)
+        }
+    }
+
+    /// The state in a word, for the menu.
+    var word: String {
+        switch self {
+        case .offline: return "hors ligne"
+        case .opening: return "connexion"
+        case .idle: return "en veille"
+        case .listening: return "à l'écoute"
+        case .thinking: return "cherche"
+        case .speaking: return "parle"
+        case .privacy: return "mode privé"
+        case .error: return "erreur"
+        }
+    }
+}
+
+/// Sizes of the ball and of the transparent panel around it.
+struct BallMetrics {
+    var scale: Double
+
+    var rest: CGFloat { 64 * scale }
+    var talk: CGFloat { 104 * scale }
+    /// Room for the shadow and the glow around the ball.
+    var pad: CGFloat { max(24, talk * 0.24) }
+    /// Room for the bubble: beside the ball's edge, and above or below it.
+    static let side: CGFloat = 250
+    static let zone: CGFloat = 66
+    var rim: CGFloat { 1.6 * min(2.2, max(0.8, scale)) }
+
+    var size: CGSize {
+        CGSize(width: 2 * pad + talk + 2 * Self.side, height: 2 * pad + talk + 2 * Self.zone)
+    }
+
+    /// From the panel's bottom-left corner to the ball's bottom-right corner:
+    /// the point that stays put when the ball grows.
+    var anchor: CGPoint { CGPoint(x: pad + Self.side + talk, y: pad + Self.zone) }
+}
+
+/// Where the bubble goes, given where the ball sits on the screen.
+@MainActor
+@Observable
+final class BallPlace {
+    /// Under the ball: it is too close to the top of the screen.
+    var below = false
+    /// Lined up with the ball's left edge: it is in the left half of the screen.
+    var leading = false
+}
+
+// MARK: The ball
+
+/// The ball in its frame, `side` points across.
+struct BallView: View {
+    var look: BallFrame
+    var state: OrbState
+    var cue: WorkshopCue
+    var style: OrbStyle
+    var palette: OrbPalette
+    var side: CGFloat
+    var rim: CGFloat
+
+    /// How much of the disc the sphere fills (the ribbon sphere is 0.66 of
+    /// its own frame).
+    private static let fill = 0.82
+    private static let gold = OrbColor(0xFFD479)
+
+    var body: some View {
+        let talk = state.inDialogue
+        let bare = look == .bare
+        let orbSide = side * (bare ? max(Self.fill, 0.9) : Self.fill) / 0.66
+        ZStack {
+            disc
+            Orb(state: state, cue: cue, style: style, palette: palette, hairline: 0.45)
+                .frame(width: orbSide, height: orbSide)
+                .frame(width: side, height: side)
+                // A shader orb is a square of pixels: always cut round.
+                .clipShape(Circle().scale(bare && !style.isShader ? 3 : 1))
+            ring(talk: talk)
+            cueRing
+        }
+        .frame(width: side, height: side)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private var disc: some View {
+        switch look {
+        case .metal:
+            Circle().fill(Color.black.opacity(0.94))
+                .shadow(color: .black.opacity(0.45), radius: 3, y: 3)
+        case .glass:
+            ZStack {
+                GlassDisc(side: side)
+                Circle().fill(Color(.sRGB, red: 16 / 255, green: 16 / 255, blue: 22 / 255, opacity: 0.34))
+            }
+            .shadow(color: .black.opacity(0.35), radius: 3, y: 3)
+        case .state:
+            Circle().fill(Color.black.opacity(0.94))
+                .shadow(color: state.signal.color(0.6), radius: side * 0.08)
+                .shadow(color: .black.opacity(0.45), radius: 3, y: 3)
+        case .bare:
+            Circle()
+                .fill(RadialGradient(
+                    stops: [
+                        .init(color: .black.opacity(0.72), location: 0),
+                        .init(color: .black.opacity(0.5), location: 0.62),
+                        .init(color: .black.opacity(0), location: 1),
+                    ],
+                    center: .center, startRadius: 0, endRadius: side * 0.66))
+                .frame(width: side * 1.32, height: side * 1.32)
+                .frame(width: side, height: side)
+        }
+    }
+
+    @ViewBuilder
+    private func ring(talk: Bool) -> some View {
+        switch look {
+        case .metal:
+            Circle()
+                .strokeBorder(AngularGradient(
+                    stops: [
+                        .init(color: Color(white: 0.95), location: 0),
+                        .init(color: Color(white: 0.23), location: 70.0 / 360),
+                        .init(color: Color(white: 0.61), location: 130.0 / 360),
+                        .init(color: Color(white: 0.95), location: 0.5),
+                        .init(color: Color(white: 0.23), location: 250.0 / 360),
+                        .init(color: Color(white: 0.61), location: 310.0 / 360),
+                        .init(color: Color(white: 0.95), location: 1),
+                    ],
+                    center: .center, angle: .degrees(-125)), lineWidth: rim)
+                .opacity(talk ? 1 : 0.7)
+        case .glass:
+            Circle().strokeBorder(
+                LinearGradient(colors: [.white.opacity(0.6), .white.opacity(0.14)], startPoint: .top, endPoint: .bottom),
+                lineWidth: rim)
+        case .state:
+            Circle().strokeBorder(state.signal.color(), lineWidth: rim * 1.2)
+        case .bare:
+            EmptyView()
+        }
+    }
+
+    /// The workshop on the rim: at this size the gold strand hides behind
+    /// the disc's edge. A gold arc turns while a tool is built; a full gold
+    /// ring waits for the green light.
+    @ViewBuilder
+    private var cueRing: some View {
+        let width = max(1.6, rim) * 1.25
+        switch cue {
+        case .none:
+            EmptyView()
+        case .building:
+            TurningArc(color: Self.gold.color(), width: width)
+        case .ready:
+            Circle().strokeBorder(Self.gold.color(), lineWidth: width)
+                .shadow(color: Self.gold.color(0.55), radius: side * 0.07)
+        }
+    }
+}
+
+private struct TurningArc: View {
+    var color: Color
+    var width: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    var body: some View {
+        TimelineView(.animation(paused: still)) { timeline in
+            let turn = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.2) / 2.2
+            Circle()
+                .strokeBorder(AngularGradient(
+                    stops: [
+                        .init(color: color.opacity(0), location: 0),
+                        .init(color: color.opacity(0), location: 190.0 / 360),
+                        .init(color: color, location: 335.0 / 360),
+                        .init(color: color.opacity(0), location: 1),
+                    ],
+                    center: .center), lineWidth: width)
+                .rotationEffect(.degrees(still ? 0 : turn * 360))
+        }
+    }
+}
+
+/// The desktop behind the ball, blurred. SwiftUI's materials blur what is
+/// in the window; this one blurs what is behind it.
+private struct GlassDisc: NSViewRepresentable {
+    var side: CGFloat
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .hudWindow
+        view.blendingMode = .behindWindow
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {
+        let size = NSSize(width: max(1, side), height: max(1, side))
+        view.maskImage = NSImage(size: size, flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(ovalIn: rect).fill()
+            return true
+        }
+    }
+}
+
+// MARK: The bubble
+
+/// What the bubble says: only when there is something to say.
+enum BallBubble {
+    @MainActor
+    static func line(_ model: DialogueModel) -> (text: String, color: Color)? {
+        let english = model.settings.lang == "en"
+        let quiet = Color(.sRGB, red: 0.79, green: 0.8, blue: 0.85, opacity: 1)
+        let gold = OrbColor(0xFFD479).color()
+        if let note = model.note { return (note, quiet) }
+        switch model.orb {
+        case .offline:
+            return (english ? "click to connect" : "clique pour te connecter", quiet)
+        case .opening:
+            return (model.isRetrying ? (english ? "reconnecting…" : "reconnexion…") : (english ? "connecting…" : "connexion…"), quiet)
+        case .error:
+            return (model.dialogue.errorMessage ?? "erreur", OrbColor(0xFF8A80).color())
+        case .privacy:
+            return (english ? "private mode" : "mode privé", OrbColor(0xC3A8F0).color())
+        case .idle, .listening, .thinking, .speaking:
+            if !model.micOn, model.orb == .idle || model.orb == .listening {
+                return (english ? "mic off · click to talk" : "micro coupé · clique pour parler", .orange)
+            }
+            switch model.workshop.cue {
+            case .none:
+                return nil
+            case .building:
+                return (english ? "building a tool…" : "je fabrique un outil…", gold)
+            case .ready:
+                let count = model.workshop.state?.ready.count ?? 1
+                if english { return ("\(count) tool\(count > 1 ? "s" : "") ready · Workshop", gold) }
+                return (count > 1 ? "\(count) outils prêts · Atelier" : "1 outil prêt · Atelier", gold)
+            }
+        }
+    }
+}
+
+/// The bubble's outline. A shape of its own: the stroke of SwiftUI's
+/// rounded rectangle came out with a stray line at each end of a pill in
+/// the app's own snapshots.
+private struct Pill: Shape {
+    func path(in rect: CGRect) -> Path {
+        let radius = min(17, rect.height / 2, rect.width / 2)
+        return Path(roundedRect: rect, cornerSize: CGSize(width: radius, height: radius), style: .circular)
+    }
+}
+
+private struct BubbleView: View {
+    var text: String
+    var color: Color
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(color)
+            .lineLimit(2)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .frame(minHeight: 34)
+            .background {
+                Pill().fill(Color(.sRGB, red: 8 / 255, green: 8 / 255, blue: 10 / 255, opacity: 0.92))
+            }
+            .overlay {
+                Pill().stroke(Color.white.opacity(0.16), lineWidth: 1)
+                    .padding(0.5)
+            }
+            // One flat picture of the pill, then its shadow.
+            .compositingGroup()
+            .shadow(color: .black.opacity(0.4), radius: 4, y: 3)
+    }
+}
+
+/// Everything the panel shows: the ball in its corner, the bubble by it.
+struct BallStage: View {
+    @Environment(DialogueModel.self) private var model
+    var place: BallPlace
+
+    var body: some View {
+        let metrics = BallMetrics(scale: model.settings.ballScale)
+        let talk = model.orb.inDialogue
+        let side = talk ? metrics.talk : metrics.rest
+        let line = BallBubble.line(model)
+        BallView(look: model.settings.ballFrame, state: model.orb, cue: model.workshop.cue,
+                 style: model.settings.orbStyle, palette: model.settings.orbPalette,
+                 side: side, rim: metrics.rim)
+            .overlay(alignment: Alignment(horizontal: place.leading ? .leading : .trailing,
+                                          vertical: place.below ? .bottom : .top)) {
+                if let line {
+                    // A box with no height on the ball's edge: the bubble
+                    // grows away from it, whatever its number of lines.
+                    BubbleView(text: line.text, color: line.color)
+                        .frame(width: BallMetrics.side + metrics.rest, alignment: place.leading ? .leading : .trailing)
+                        .frame(height: 0, alignment: place.below ? .top : .bottom)
+                        .offset(y: place.below ? 10 : -10)
+                        .transition(.opacity)
+                }
+            }
+            .padding(.trailing, metrics.pad + BallMetrics.side)
+            .padding(.bottom, metrics.pad + BallMetrics.zone)
+            .frame(width: metrics.size.width, height: metrics.size.height, alignment: .bottomTrailing)
+            .animation(.easeInOut(duration: 0.25), value: talk)
+            .animation(.easeInOut(duration: 0.2), value: line?.text)
+            .accessibilityLabel("Olympia, \(model.orb.word)")
+    }
+}
+
+// MARK: The panel
+
+/// A transparent panel above every window, on every desktop, that never
+/// takes the keyboard. Its empty parts let clicks through.
+final class BallPanel: NSPanel {
+    let place = BallPlace()
+    private let model: DialogueModel
+    private var metrics = BallMetrics(scale: 1)
+
+    init(model: DialogueModel) {
+        self.model = model
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
+                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        level = .statusBar
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        hidesOnDeactivate = false
+        isReleasedWhenClosed = false
+        let host = BallHost(rootView: AnyView(BallStage(place: place).environment(model)))
+        host.sizingOptions = []
+        host.ball = self
+        contentView = host
+    }
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    /// Puts the ball where it was left (bottom right of the screen the first
+    /// time), inside the screen.
+    func settle() {
+        metrics = BallMetrics(scale: model.settings.ballScale)
+        let defaults = UserDefaults.standard
+        var anchor: CGPoint?
+        if defaults.object(forKey: "ballAnchorX") != nil {
+            anchor = CGPoint(x: defaults.double(forKey: "ballAnchorX"), y: defaults.double(forKey: "ballAnchorY"))
+        }
+        let screen = anchor.flatMap { point in NSScreen.screens.first { $0.frame.insetBy(dx: -2, dy: -2).contains(point) } }
+            ?? NSScreen.main ?? NSScreen.screens.first
+        guard let area = screen?.visibleFrame else { return }
+        var point = anchor ?? CGPoint(x: area.maxX - 24, y: area.minY + 24)
+        point.x = min(max(point.x, area.minX + metrics.talk + 4), area.maxX - 4)
+        point.y = min(max(point.y, area.minY + 4), area.maxY - metrics.talk - 4)
+        setFrame(NSRect(x: point.x - metrics.anchor.x, y: point.y - metrics.anchor.y,
+                        width: metrics.size.width, height: metrics.size.height), display: true)
+        place.below = point.y + metrics.talk + BallMetrics.zone > area.maxY
+        place.leading = point.x - metrics.rest / 2 < area.midX
+    }
+
+    /// The ball was dragged: remember where its corner is now.
+    func dropped() {
+        let defaults = UserDefaults.standard
+        defaults.set(Double(frame.minX + metrics.anchor.x), forKey: "ballAnchorX")
+        defaults.set(Double(frame.minY + metrics.anchor.y), forKey: "ballAnchorY")
+        settle()
+    }
+
+    /// Is this point of the panel (window coordinates) on the ball?
+    func ballContains(_ point: NSPoint) -> Bool {
+        let side = model.orb.inDialogue ? metrics.talk : metrics.rest
+        let center = CGPoint(x: metrics.anchor.x - side / 2, y: metrics.anchor.y + side / 2)
+        return hypot(point.x - center.x, point.y - center.y) <= side / 2 + 2
+    }
+
+    func clicked() {
+        model.orbTapped()
+    }
+}
+
+/// Tells a click from a drag: under four points of travel it is a click.
+final class BallHost: NSHostingView<AnyView> {
+    weak var ball: BallPanel?
+    private var start = NSPoint.zero
+    private var origin = NSPoint.zero
+    private var dragging = false
+
+    required init(rootView: AnyView) {
+        super.init(rootView: rootView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let inWindow = superview?.convert(point, to: nil) ?? point
+        return ball?.ballContains(inWindow) == true ? self : nil
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        start = NSEvent.mouseLocation
+        origin = window?.frame.origin ?? .zero
+        dragging = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        let now = NSEvent.mouseLocation
+        let (dx, dy) = (now.x - start.x, now.y - start.y)
+        if !dragging, hypot(dx, dy) > 4 { dragging = true }
+        if dragging { window?.setFrameOrigin(NSPoint(x: origin.x + dx, y: origin.y + dy)) }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if dragging {
+            dragging = false
+            ball?.dropped()
+        } else {
+            ball?.clicked()
+        }
+    }
+}
+
+// MARK: The menu bar
+
+/// The dot in the menu bar: the state's colour. A ring when there is no
+/// session, half full while one opens.
+@MainActor
+enum BallDot {
+    private static var cache: [OrbState: NSImage] = [:]
+
+    static func image(_ state: OrbState) -> NSImage {
+        if let image = cache[state] { return image }
+        let color = NSColor(srgbRed: state.signal.r, green: state.signal.g, blue: state.signal.b, alpha: 1)
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
+            let dot = NSBezierPath(ovalIn: rect.insetBy(dx: 4.25, dy: 4.25))
+            dot.lineWidth = 1.5
+            switch state {
+            case .offline, .error:
+                break
+            case .opening:
+                color.withAlphaComponent(0.45).setFill()
+                dot.fill()
+            default:
+                color.setFill()
+                dot.fill()
+            }
+            color.setStroke()
+            dot.stroke()
+            return true
+        }
+        image.isTemplate = false
+        cache[state] = image
+        return image
+    }
+}
+
+/// The dot's menu: what the window's round buttons do, the ball's look, and
+/// the way to the window.
+struct BallMenu: View {
+    @Environment(DialogueModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        let _ = MacShell.adopt(openWindow)
+        let settings = model.settings
+        let connected = model.dialogue.isConnected
+
+        Text("Olympia · \(model.orb.word)")
+        Divider()
+        if model.orb == .offline || model.orb == .error {
+            Button("Se connecter") { model.connect() }
+        } else {
+            if model.orb == .speaking {
+                Button("Couper la parole") { model.orbTapped() }
+            }
+            Button("Déconnecter") { model.disconnect() }
+        }
+        Toggle("Micro", isOn: Binding(get: { model.micOn }, set: { _ in model.toggleMic() }))
+        Toggle("Voix", isOn: Binding(get: { model.soundOn }, set: { _ in model.toggleSound() }))
+        if model.dialogue.onHold {
+            Button("Réveiller (fin du mode privé)") { model.wake() }
+        } else {
+            Button("Chut (mode privé)") { model.hush() }
+                .disabled(!connected)
+        }
+        Picker("Langue", selection: Binding(get: { settings.lang }, set: { model.setLanguage($0) })) {
+            Text("Français").tag("fr")
+            Text("English").tag("en")
+        }
+        .pickerStyle(.menu)
+        Divider()
+        Button("Conversation…") {
+            settings.panelOpen = true
+            MacShell.shared?.showWindow()
+        }
+        Button(workshopTitle) {
+            MacShell.shared?.showWindow()
+            model.workshop.showSheet = true
+        }
+        Divider()
+        Picker("Cadre", selection: Binding(get: { settings.ballFrame }, set: { settings.ballFrame = $0 })) {
+            ForEach(BallFrame.allCases) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.menu)
+        Picker("Animation", selection: Binding(get: { settings.orbStyle }, set: { settings.orbStyle = $0 })) {
+            ForEach(OrbStyle.allCases) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.menu)
+        if settings.orbStyle.hasPalettes {
+            Picker("Couleurs", selection: Binding(get: { settings.orbPalette }, set: { settings.orbPalette = $0 })) {
+                Text("Sphère").tag(OrbPalette.sphere)
+                Text("Olympia").tag(OrbPalette.olympia)
+            }
+            .pickerStyle(.menu)
+        }
+        #if DEBUG
+        Menu("Aperçu") {
+            Button("Retour au réel") { model.clearPreview() }
+            Divider()
+            ForEach(Array(MacCommands.states.enumerated()), id: \.offset) { _, state in
+                Button(state.title) {
+                    model.applyPreviewHooks(["OLYMPIA_TEST_STATE": state.state.rawValue, "OLYMPIA_TEST_AMPLITUDE": "0.8"])
+                }
+            }
+            Divider()
+            Button("Atelier : construction") { model.applyPreviewHooks(["OLYMPIA_TEST_WORKSHOP": "building"]) }
+            Button("Atelier : outil prêt") { model.applyPreviewHooks(["OLYMPIA_TEST_WORKSHOP": "ready"]) }
+            Button("Atelier : rien") { model.workshop.unfreeze() }
+        }
+        #endif
+        Divider()
+        Button("Afficher la fenêtre") { MacShell.shared?.showWindow() }
+        Button("Réglages…") { model.showSettings = true }
+            .keyboardShortcut(",", modifiers: .command)
+        Divider()
+        Button("Quitter Olympia") { NSApp.terminate(nil) }
+            .keyboardShortcut("q", modifiers: .command)
+    }
+
+    private var workshopTitle: String {
+        switch model.workshop.cue {
+        case .none: return "Atelier…"
+        case .building: return "Atelier… (construction en cours)"
+        case .ready:
+            let count = model.workshop.state?.ready.count ?? 1
+            return count > 1 ? "Atelier… (\(count) outils prêts)" : "Atelier… (1 outil prêt)"
+        }
+    }
+}
+
+/// Lives in a scene only to hand the shell the way to open the window.
+struct WindowOpener: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        let _ = MacShell.adopt(openWindow)
+        Color.clear.frame(width: 0, height: 0)
+    }
+}
+
+/// The same, among the window's menu commands: it draws nothing.
+struct CommandOpener: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        let _ = MacShell.adopt(openWindow)
+        EmptyView()
+    }
+}
+
+// MARK: The shell
+
+/// What the Mac app is besides its window: the floating ball, and whether
+/// the app shows in the Dock (only while its window is open).
+@MainActor
+final class MacShell: NSObject, NSApplicationDelegate {
+    /// One model for the window, the ball and the menu.
+    static let model = DialogueModel()
+    static let windowID = "main"
+    private(set) static weak var shared: MacShell?
+    private static var opener: (() -> Void)?
+
+    private var panel: BallPanel?
+    private var workshopVisible = false
+    private var observers: [NSObjectProtocol] = []
+    private var model: DialogueModel { Self.model }
+
+    /// A view inside a scene gives the shell the action that opens the window.
+    static func adopt(_ action: OpenWindowAction) {
+        opener = { action(id: windowID) }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Self.shared = self
+        #if DEBUG
+        model.applyTestHooks()
+        MacSnapshot.schedule()
+        #endif
+        let center = NotificationCenter.default
+        let later: @Sendable (Notification) -> Void = { [weak self] _ in
+            // After the window has finished opening or closing.
+            Task { @MainActor in self?.sync() }
+        }
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.willCloseNotification,
+                     NSApplication.didChangeScreenParametersNotification] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main, using: later))
+        }
+        watch()
+        sync()
+        model.connectOnLaunch()
+    }
+
+    /// Runs `sync` again whenever something it reads has changed.
+    private func watch() {
+        withObservationTracking {
+            _ = model.settings.widgetOn
+            _ = model.settings.ballScale
+            _ = model.showSettings
+            _ = model.certificateToApprove
+            _ = model.workshop.showSheet
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.sync()
+                self?.watch()
+            }
+        }
+    }
+
+    private var mainWindow: NSWindow? {
+        NSApp.windows.first { $0.identifier?.rawValue.hasPrefix(Self.windowID) == true && !($0 is NSPanel) }
+    }
+
+    private var windowShown: Bool {
+        guard let window = mainWindow else { return false }
+        return window.isVisible || window.isMiniaturized
+    }
+
+    private func sync() {
+        let widget = model.settings.widgetOn
+        if widget {
+            if panel == nil { panel = BallPanel(model: model) }
+            panel?.settle()
+            panel?.orderFrontRegardless()
+        } else {
+            panel?.orderOut(nil)
+            panel = nil
+        }
+        // Settings, the workshop and the certificate question are sheets of
+        // the window: asking for one opens it.
+        if model.showSettings || model.certificateToApprove != nil || model.workshop.showSheet, !windowShown {
+            showWindow()
+        }
+        // The workshop is watched while there is something to show it on.
+        let visible = widget || windowShown
+        if visible != workshopVisible {
+            workshopVisible = visible
+            model.workshop.setVisible(visible)
+        }
+        // In the Dock, with its own menus, only while the window is open.
+        let policy: NSApplication.ActivationPolicy = widget && !windowShown ? .accessory : .regular
+        if NSApp.activationPolicy() != policy {
+            NSApp.setActivationPolicy(policy)
+            if policy == .regular { NSApp.activate(ignoringOtherApps: true) }
+        }
+    }
+
+    /// Opens the window, or brings it to the front.
+    func showWindow(attempt: Int = 0) {
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+        if let window = mainWindow, window.isVisible || window.isMiniaturized {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        } else if let open = Self.opener {
+            open()
+        } else if attempt < 20 {
+            // The scenes are not up yet: a moment later they are.
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(150))
+                self?.showWindow(attempt: attempt + 1)
+            }
+            return
+        }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+}
+
+#if DEBUG
+/// `OLYMPIA_TEST_SNAPSHOT=/path/to.png` writes pictures of what the app
+/// shows a few seconds after launch (`OLYMPIA_TEST_SNAPSHOT_AFTER`, 6 by
+/// default), to look at the Mac app from a script (the Mac has no Device
+/// MCP): the window (`to.png`), any sheet over it (`to-2.png`, …, and
+/// `to-2-whole.png` when it scrolls), the
+/// floating ball on a dark and on a light ground (`to-ball.png`,
+/// `to-ball-light.png`) and the menu-bar dot (`to-menubar.png`). It also
+/// lists the windows and the menus on the app's error output.
+enum MacSnapshot {
+    @MainActor
+    static func schedule(_ environment: [String: String] = ProcessInfo.processInfo.environment) {
+        guard let path = environment["OLYMPIA_TEST_SNAPSHOT"] else { return }
+        let delay = environment["OLYMPIA_TEST_SNAPSHOT_AFTER"].flatMap(Double.init) ?? 6
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(delay))
+            func named(_ suffix: String) -> URL {
+                URL(fileURLWithPath: path.replacingOccurrences(of: ".png", with: suffix + ".png"))
+            }
+            var count = 0
+            var dotWritten = false
+            let windows = NSApp.windows.filter { $0.isVisible && $0.contentView != nil }
+                .sorted { !$0.isSheet && $1.isSheet }
+            @MainActor func scrolled(in view: NSView) -> NSView? {
+                if let scroll = view as? NSScrollView, let document = scroll.documentView,
+                   document.bounds.height > scroll.bounds.height + 1 { return document }
+                for child in view.subviews {
+                    if let found = scrolled(in: child) { return found }
+                }
+                return nil
+            }
+            @MainActor func picture(of view: NSView, on ground: NSColor?) -> NSBitmapImageRep? {
+                guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+                if let ground, let context = NSGraphicsContext(bitmapImageRep: bitmap) {
+                    // The picture starts from this colour instead of white.
+                    NSGraphicsContext.saveGraphicsState()
+                    NSGraphicsContext.current = context
+                    ground.setFill()
+                    NSRect(origin: .zero, size: bitmap.size).fill()
+                    NSGraphicsContext.restoreGraphicsState()
+                }
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+                return bitmap
+            }
+            func write(_ bitmap: NSBitmapImageRep?, to url: URL) {
+                try? bitmap?.representation(using: .png, properties: [:])?.write(to: url)
+            }
+            for window in windows {
+                guard let view = window.contentView else { continue }
+                fputs("OLYMPIA window \(window.className) id=\(window.identifier?.rawValue ?? "-") frame=\(window.frame)\n", stderr)
+                if window is BallPanel {
+                    write(picture(of: view, on: NSColor(srgbRed: 0.1, green: 0.12, blue: 0.19, alpha: 1)), to: named("-ball"))
+                    write(picture(of: view, on: NSColor(srgbRed: 0.84, green: 0.86, blue: 0.9, alpha: 1)), to: named("-ball-light"))
+                } else if window.className.contains("StatusBar") {
+                    // The menu bar keeps copies of the dot off screen.
+                    if !dotWritten { write(picture(of: view, on: nil), to: named("-menubar")) }
+                    dotWritten = true
+                } else {
+                    count += 1
+                    write(picture(of: view, on: nil), to: count == 1 ? URL(fileURLWithPath: path) : named("-\(count)"))
+                    // A sheet that scrolls: its whole content too.
+                    if window.isSheet, let whole = scrolled(in: view) {
+                        write(picture(of: whole, on: NSColor(white: 0.12, alpha: 1)), to: named("-\(count)-whole"))
+                    }
+                }
+            }
+            let menus = NSApp.mainMenu?.items.map(\.title).joined(separator: ", ") ?? "-"
+            fputs("OLYMPIA policy=\(NSApp.activationPolicy().rawValue) menus=[\(menus)]\n", stderr)
+        }
+    }
+}
+#endif
+#endif

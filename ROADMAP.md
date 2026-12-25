@@ -606,7 +606,16 @@ Suivi des améliorations progressives. Mis à jour à chaque session de travail.
     vraie conversation (`docs/DECISIONS.md` 2026-12-25) ; (i) fait le
     25/12 : **app Mac** (cible `OlympiaMac`, mêmes écrans et mêmes boules,
     menus Boule et Aperçu), construite et regardée par images de sa
-    fenêtre ; **reste à faire** : une vraie session depuis le Mac (micro,
+    fenêtre ; fait le 25/12 : sur Mac, **boule flottante** au-dessus du
+    bureau (panneau sans bord, bulle au-dessus, point d'état dans la
+    barre des menus), quatre cadres au choix dans les Réglages (« Boule
+    flottante » : anneau de métal, verre dépoli, anneau d'état, sans
+    disque), taille 50 à 300 %, l'ancienne fenêtre gardée ; regardée par
+    images seulement ; **reste à voir par Fred** : la boule à l'écran
+    (clic, glisser, menu du point, verre dépoli sur un vrai bureau), le
+    cadre à garder ; **pas fait** : raccourci clavier global, panneaux
+    flottants Conversation / Atelier (ils ouvrent la fenêtre) ; **reste
+    à faire** : une vraie session depuis le Mac (micro,
     réseau local, écho), jamais tentée ; (e) signature : profil
     gratuit = build à réinstaller tous les 7 jours. Voir `ios/README.md` et
     `docs/DECISIONS.md` 2026-12-23. Analyse d'origine du 06/09, toujours

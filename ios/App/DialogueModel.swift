@@ -24,11 +24,17 @@ final class AppSettings {
     var orbStyle: OrbStyle { didSet { defaults.set(orbStyle.rawValue, forKey: "orbStyle") } }
     var orbPalette: OrbPalette { didSet { defaults.set(orbPalette.rawValue, forKey: "orbPalette") } }
     var orbLarge: Bool { didSet { defaults.set(orbLarge, forKey: "orbLarge") } }
+    /// The Mac's floating ball: shown or not, how it is framed, its size
+    /// (1 = 64 points at rest, 104 in a dialogue). Unused on iPhone and iPad.
+    var widgetOn: Bool { didSet { defaults.set(widgetOn, forKey: "widgetOn") } }
+    var ballFrame: BallFrame { didSet { defaults.set(ballFrame.rawValue, forKey: "ballFrame") } }
+    var ballScale: Double { didSet { defaults.set(ballScale, forKey: "ballScale") } }
 
     private let defaults = UserDefaults.standard
 
     init() {
-        defaults.register(defaults: ["lang": "fr", "speakReplies": true, "keepAwake": true, "autoConnect": true, "panelOpen": true])
+        defaults.register(defaults: ["lang": "fr", "speakReplies": true, "keepAwake": true, "autoConnect": true, "panelOpen": true,
+                                     "widgetOn": true, "ballScale": 1.0])
         server = defaults.string(forKey: "server") ?? ""
         token = Keychain.read("token")
         lang = defaults.string(forKey: "lang") == "en" ? "en" : "fr"
@@ -40,6 +46,19 @@ final class AppSettings {
         orbStyle = OrbStyle(rawValue: defaults.string(forKey: "orbStyle") ?? "") ?? .ribbons
         orbPalette = OrbPalette(rawValue: defaults.string(forKey: "orbPalette") ?? "") ?? .sphere
         orbLarge = defaults.bool(forKey: "orbLarge")
+        var widget = defaults.bool(forKey: "widgetOn")
+        var frame = BallFrame(rawValue: defaults.string(forKey: "ballFrame") ?? "") ?? .metal
+        var scale = defaults.double(forKey: "ballScale")
+        #if DEBUG
+        // For one launch only: set here, these are not written back.
+        let environment = ProcessInfo.processInfo.environment
+        if let value = environment["OLYMPIA_TEST_WIDGET"] { widget = value == "1" }
+        if let value = environment["OLYMPIA_TEST_FRAME"].flatMap(BallFrame.init(rawValue:)) { frame = value }
+        if let value = environment["OLYMPIA_TEST_BALL_SCALE"].flatMap(Double.init) { scale = value }
+        #endif
+        widgetOn = widget
+        ballFrame = frame
+        ballScale = min(3, max(0.5, scale))
     }
 
     var baseURL: URL? { ServerAddress.normalize(server) }
@@ -424,6 +443,9 @@ final class DialogueModel {
     ///     OLYMPIA_TEST_LEVELS=1              log the audio levels every second
     ///     OLYMPIA_TEST_RAWMIC=1              measure the raw microphone before connecting
     ///     OLYMPIA_TEST_WORKSHOP=building     a made-up workshop: building, ready, failed or queued
+    ///     OLYMPIA_TEST_WIDGET=0              Mac: floating ball on (1) or off (0), for this launch only
+    ///     OLYMPIA_TEST_FRAME=glass           Mac: the ball's frame (metal, glass, state, bare), for this launch only
+    ///     OLYMPIA_TEST_BALL_SCALE=1.5        Mac: the ball's size, 0.5…3, for this launch only
     func applyTestHooks(_ environment: [String: String] = ProcessInfo.processInfo.environment) {
         applyPreviewHooks(environment)
         if environment["OLYMPIA_TEST_THREAD"] == "1" {
