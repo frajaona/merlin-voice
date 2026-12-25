@@ -626,7 +626,7 @@ Suivi des améliorations progressives. Mis à jour à chaque session de travail.
     réseau local, écho), jamais tentée ; fait le 25/12 : **icône** de
     l'app pour l'iPad et le Mac (la sphère de rubans en parole, rendue
     par le code de la boule : `ios/tools/icon/render.sh`), dans les deux
-    builds ; **pas installée sur l'iPad** ; fait le 25/12 : sur Mac,
+    builds, installée sur l'iPad mini (vue dans son Dock) ; fait le 25/12 : sur Mac,
     l'**icône de la barre des menus** est la boule en petit (anneaux
     de lumière aux couleurs de l'état), l'ancien point de couleur gardé
     au choix dans les Réglages ; vue sur planche seulement, **à voir
