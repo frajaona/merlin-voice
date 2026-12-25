@@ -15,14 +15,18 @@ final class WorkshopModel {
     private(set) var notice: String?
     /// Requests with an approve / dismiss in flight.
     private(set) var working: Set<String> = []
-    var showSheet = false {
-        didSet {
-            if showSheet {
-                poke()
-            } else {
-                problem = nil
-                notice = nil
-            }
+    var showSheet = false { didSet { opened(showSheet) } }
+    /// The Mac's floating workshop panel: the same list, outside the window.
+    var showPanel = false { didSet { opened(showPanel) } }
+    /// The full list is on screen, as a sheet or as a floating panel.
+    private var listShown: Bool { showSheet || showPanel }
+
+    private func opened(_ open: Bool) {
+        if open {
+            poke()
+        } else if !listShown {
+            problem = nil
+            notice = nil
         }
     }
 
@@ -66,7 +70,7 @@ final class WorkshopModel {
     }
 
     private var interval: Double {
-        state?.building != nil || showSheet || Date() < fastUntil ? 3 : 15
+        state?.building != nil || listShown || Date() < fastUntil ? 3 : 15
     }
 
     private func restart() {
@@ -154,7 +158,7 @@ final class WorkshopModel {
         fadeTask?.cancel()
         fadeTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(7))
-            guard !Task.isCancelled, let self, !self.showSheet else { return }
+            guard !Task.isCancelled, let self, !self.listShown else { return }
             self.problem = nil
             self.notice = nil
         }

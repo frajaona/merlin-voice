@@ -613,8 +613,12 @@ Suivi des améliorations progressives. Mis à jour à chaque session de travail.
     disque), taille 50 à 300 %, l'ancienne fenêtre gardée ; regardée par
     images seulement ; **reste à voir par Fred** : la boule à l'écran
     (clic, glisser, menu du point, verre dépoli sur un vrai bureau), le
-    cadre à garder ; **pas fait** : raccourci clavier global, panneaux
-    flottants Conversation / Atelier (ils ouvrent la fenêtre) ; **reste
+    cadre à garder ; fait le 25/12 aussi : **raccourci global** (⌃⌥ Espace
+    par défaut, liste courte dans les Réglages, fait comme un clic sur la
+    boule) et **panneaux flottants** Conversation et Atelier à côté de la
+    boule (menu du point) ; enregistrement du raccourci et images des
+    panneaux vérifiés, **appui sur la touche, saisie, glisser, boutons
+    de l'atelier dans le panneau : à essayer par Fred** ; **reste
     à faire** : une vraie session depuis le Mac (micro,
     réseau local, écho), jamais tentée ; (e) signature : profil
     gratuit = build à réinstaller tous les 7 jours. Voir `ios/README.md` et

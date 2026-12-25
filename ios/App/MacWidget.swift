@@ -336,7 +336,9 @@ struct BallStage: View {
         let metrics = BallMetrics(scale: model.settings.ballScale)
         let talk = model.orb.inDialogue
         let side = talk ? metrics.talk : metrics.rest
-        let line = BallBubble.line(model)
+        // A panel open beside the ball says more than the bubble, which
+        // would also lie across it.
+        let line = MacShell.state.anyPanelOpen ? nil : BallBubble.line(model)
         BallView(look: model.settings.ballFrame, state: model.orb, cue: model.workshop.cue,
                  style: model.settings.orbStyle, palette: model.settings.orbPalette,
                  side: side, rim: metrics.rim)
@@ -399,6 +401,13 @@ final class BallPanel: NSPanel {
         if defaults.object(forKey: "ballAnchorX") != nil {
             anchor = CGPoint(x: defaults.double(forKey: "ballAnchorX"), y: defaults.double(forKey: "ballAnchorY"))
         }
+        #if DEBUG
+        // OLYMPIA_TEST_BALL_AT=150,1040: the ball's corner for this launch, nothing saved.
+        if let at = ProcessInfo.processInfo.environment["OLYMPIA_TEST_BALL_AT"]?.split(separator: ",").compactMap({ Double($0) }),
+           at.count == 2 {
+            anchor = CGPoint(x: at[0], y: at[1])
+        }
+        #endif
         let screen = anchor.flatMap { point in NSScreen.screens.first { $0.frame.insetBy(dx: -2, dy: -2).contains(point) } }
             ?? NSScreen.main ?? NSScreen.screens.first
         guard let area = screen?.visibleFrame else { return }
@@ -409,6 +418,12 @@ final class BallPanel: NSPanel {
                         width: metrics.size.width, height: metrics.size.height), display: true)
         place.below = point.y + metrics.talk + BallMetrics.zone > area.maxY
         place.leading = point.x - metrics.rest / 2 < area.midX
+    }
+
+    /// Where the ball is on the screen, at its dialogue size.
+    var dialogueRect: NSRect {
+        NSRect(x: frame.minX + metrics.anchor.x - metrics.talk, y: frame.minY + metrics.anchor.y,
+               width: metrics.talk, height: metrics.talk)
     }
 
     /// The ball was dragged: remember where its corner is now.
@@ -546,14 +561,11 @@ struct BallMenu: View {
         }
         .pickerStyle(.menu)
         Divider()
-        Button("Conversation…") {
-            settings.panelOpen = true
-            MacShell.shared?.showWindow()
-        }
-        Button(workshopTitle) {
-            MacShell.shared?.showWindow()
-            model.workshop.showSheet = true
-        }
+        // Each in a panel of its own beside the ball; a tick while it is open.
+        Toggle("Conversation", isOn: Binding(get: { MacShell.state.conversationOpen },
+                                             set: { MacShell.state.conversationOpen = $0 }))
+        Toggle(workshopTitle, isOn: Binding(get: { MacShell.state.workshopOpen },
+                                            set: { MacShell.state.workshopOpen = $0 }))
         Divider()
         Picker("Cadre", selection: Binding(get: { settings.ballFrame }, set: { settings.ballFrame = $0 })) {
             ForEach(BallFrame.allCases) { Text($0.title).tag($0) }
@@ -596,11 +608,11 @@ struct BallMenu: View {
 
     private var workshopTitle: String {
         switch model.workshop.cue {
-        case .none: return "Atelier…"
-        case .building: return "Atelier… (construction en cours)"
+        case .none: return "Atelier"
+        case .building: return "Atelier (construction en cours)"
         case .ready:
             let count = model.workshop.state?.ready.count ?? 1
-            return count > 1 ? "Atelier… (\(count) outils prêts)" : "Atelier… (1 outil prêt)"
+            return count > 1 ? "Atelier (\(count) outils prêts)" : "Atelier (1 outil prêt)"
         }
     }
 }
@@ -633,11 +645,15 @@ struct CommandOpener: View {
 final class MacShell: NSObject, NSApplicationDelegate {
     /// One model for the window, the ball and the menu.
     static let model = DialogueModel()
+    /// What floats beside the ball.
+    static let state = WidgetState()
     static let windowID = "main"
     private(set) static weak var shared: MacShell?
     private static var opener: (() -> Void)?
 
     private var panel: BallPanel?
+    private var floating: [FloatingPanel.Kind: FloatingPanel] = [:]
+    private var hotKeySet = false
     private var workshopVisible = false
     private var observers: [NSObjectProtocol] = []
     private var model: DialogueModel { Self.model }
@@ -651,8 +667,14 @@ final class MacShell: NSObject, NSApplicationDelegate {
         Self.shared = self
         #if DEBUG
         model.applyTestHooks()
+        // OLYMPIA_TEST_PANEL=conversation|workshop|both: floating panels open at launch.
+        if let panels = ProcessInfo.processInfo.environment["OLYMPIA_TEST_PANEL"] {
+            Self.state.conversationOpen = panels == "conversation" || panels == "both"
+            Self.state.workshopOpen = panels == "workshop" || panels == "both"
+        }
         MacSnapshot.schedule()
         #endif
+        GlobalHotKey.shared.onPress = { [weak self] in self?.panel?.clicked() ?? Self.model.orbTapped() }
         let center = NotificationCenter.default
         let later: @Sendable (Notification) -> Void = { [weak self] _ in
             // After the window has finished opening or closing.
@@ -675,6 +697,9 @@ final class MacShell: NSObject, NSApplicationDelegate {
             _ = model.showSettings
             _ = model.certificateToApprove
             _ = model.workshop.showSheet
+            _ = model.settings.hotKey
+            _ = Self.state.conversationOpen
+            _ = Self.state.workshopOpen
         } onChange: { [weak self] in
             Task { @MainActor in
                 self?.sync()
@@ -702,6 +727,20 @@ final class MacShell: NSObject, NSApplicationDelegate {
             panel?.orderOut(nil)
             panel = nil
         }
+        // The panels beside the ball go with it.
+        let state = Self.state
+        if !widget, state.anyPanelOpen {
+            state.conversationOpen = false
+            state.workshopOpen = false
+        }
+        float(.conversation, open: state.conversationOpen)
+        float(.workshop, open: state.workshopOpen)
+        if model.workshop.showPanel != state.workshopOpen { model.workshop.showPanel = state.workshopOpen }
+        // The key that works everywhere, with or without the ball.
+        if !hotKeySet || GlobalHotKey.shared.current != model.settings.hotKey {
+            hotKeySet = true
+            state.hotKeyRefused = !GlobalHotKey.shared.take(model.settings.hotKey)
+        }
         // Settings, the workshop and the certificate question are sheets of
         // the window: asking for one opens it.
         if model.showSettings || model.certificateToApprove != nil || model.workshop.showSheet, !windowShown {
@@ -719,6 +758,23 @@ final class MacShell: NSObject, NSApplicationDelegate {
             NSApp.setActivationPolicy(policy)
             if policy == .regular { NSApp.activate(ignoringOtherApps: true) }
         }
+    }
+
+    /// Shows or hides one of the panels that float beside the ball. It is
+    /// put beside the ball each time it opens, then stays where it is dragged.
+    private func float(_ kind: FloatingPanel.Kind, open: Bool) {
+        guard open, let ball = panel else {
+            floating[kind]?.orderOut(nil)
+            return
+        }
+        let shown = floating[kind] ?? FloatingPanel(kind: kind, model: model, state: Self.state)
+        floating[kind] = shown
+        guard !shown.isVisible else { return }
+        let other = floating.first { $0.key != kind && $0.value.isVisible }?.value
+        if let area = (ball.screen ?? NSScreen.main)?.visibleFrame {
+            shown.place(beside: ball.dialogueRect, in: area, past: other.map { $0.frame.width + 14 } ?? 0)
+        }
+        shown.orderFrontRegardless()
     }
 
     /// Opens the window, or brings it to the front.
@@ -748,7 +804,8 @@ final class MacShell: NSObject, NSApplicationDelegate {
 /// MCP): the window (`to.png`), any sheet over it (`to-2.png`, …, and
 /// `to-2-whole.png` when it scrolls), the
 /// floating ball on a dark and on a light ground (`to-ball.png`,
-/// `to-ball-light.png`) and the menu-bar dot (`to-menubar.png`). It also
+/// `to-ball-light.png`), the panels beside it (`to-conversation.png`,
+/// `to-workshop.png`) and the menu-bar dot (`to-menubar.png`). It also
 /// lists the windows and the menus on the app's error output.
 enum MacSnapshot {
     @MainActor
@@ -791,7 +848,10 @@ enum MacSnapshot {
             for window in windows {
                 guard let view = window.contentView else { continue }
                 fputs("OLYMPIA window \(window.className) id=\(window.identifier?.rawValue ?? "-") frame=\(window.frame)\n", stderr)
-                if window is BallPanel {
+                if let panel = window as? FloatingPanel {
+                    write(picture(of: view, on: NSColor(srgbRed: 0.1, green: 0.12, blue: 0.19, alpha: 1)),
+                          to: named("-\(panel.kind.rawValue)"))
+                } else if window is BallPanel {
                     write(picture(of: view, on: NSColor(srgbRed: 0.1, green: 0.12, blue: 0.19, alpha: 1)), to: named("-ball"))
                     write(picture(of: view, on: NSColor(srgbRed: 0.84, green: 0.86, blue: 0.9, alpha: 1)), to: named("-ball-light"))
                 } else if window.className.contains("StatusBar") {
@@ -809,6 +869,7 @@ enum MacSnapshot {
             }
             let menus = NSApp.mainMenu?.items.map(\.title).joined(separator: ", ") ?? "-"
             fputs("OLYMPIA policy=\(NSApp.activationPolicy().rawValue) menus=[\(menus)]\n", stderr)
+            fputs("OLYMPIA hotkey=\(GlobalHotKey.shared.current.rawValue) refused=\(MacShell.state.hotKeyRefused)\n", stderr)
         }
     }
 }

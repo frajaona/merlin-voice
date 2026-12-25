@@ -94,10 +94,21 @@ struct SettingsSheet: View {
                         Text("Taille : \(Int((settings.ballScale * 100).rounded())) %")
                     }
                     .disabled(!settings.widgetOn)
+                    Picker("Raccourci global", selection: $settings.hotKey) {
+                        ForEach(BallHotKey.allCases) { key in
+                            Text(key.title).tag(key)
+                        }
+                    }
+                    if MacShell.state.hotKeyRefused {
+                        Label("Ce raccourci est déjà pris par une autre app : choisis-en un autre.",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.orange)
+                    }
                 } header: {
                     Text("Boule flottante")
                 } footer: {
-                    Text("La boule reste au-dessus des fenêtres, sur tous les bureaux ; un clic fait ce que fait un toucher sur la boule de la fenêtre, et elle se déplace en la faisant glisser. Avec elle, un point de couleur dans la barre des menus donne l'état et ouvre le menu d'Olympia ; l'app n'est dans le Dock que quand sa fenêtre est ouverte. Anneau de métal : disque noir, liseré métal. Verre dépoli : le bureau se devine à travers. Anneau d'état : le liseré prend la couleur de l'état. Sans disque : la boule seule.")
+                    Text("La boule reste au-dessus des fenêtres, sur tous les bureaux ; un clic fait ce que fait un toucher sur la boule de la fenêtre, et elle se déplace en la faisant glisser. Avec elle, un point de couleur dans la barre des menus donne l'état et ouvre le menu d'Olympia ; l'app n'est dans le Dock que quand sa fenêtre est ouverte. Le raccourci global fait ce que fait un clic sur la boule, depuis n'importe quelle app. Anneau de métal : disque noir, liseré métal. Verre dépoli : le bureau se devine à travers. Anneau d'état : le liseré prend la couleur de l'état. Sans disque : la boule seule.")
                 }
                 #endif
 

@@ -29,6 +29,8 @@ final class AppSettings {
     var widgetOn: Bool { didSet { defaults.set(widgetOn, forKey: "widgetOn") } }
     var ballFrame: BallFrame { didSet { defaults.set(ballFrame.rawValue, forKey: "ballFrame") } }
     var ballScale: Double { didSet { defaults.set(ballScale, forKey: "ballScale") } }
+    /// The Mac's global key: does what a click on the ball does, from any app.
+    var hotKey: BallHotKey { didSet { defaults.set(hotKey.rawValue, forKey: "hotKey") } }
 
     private let defaults = UserDefaults.standard
 
@@ -56,6 +58,11 @@ final class AppSettings {
         if let value = environment["OLYMPIA_TEST_FRAME"].flatMap(BallFrame.init(rawValue:)) { frame = value }
         if let value = environment["OLYMPIA_TEST_BALL_SCALE"].flatMap(Double.init) { scale = value }
         #endif
+        var key = BallHotKey(rawValue: defaults.string(forKey: "hotKey") ?? "") ?? .controlOptionSpace
+        #if DEBUG
+        if let value = ProcessInfo.processInfo.environment["OLYMPIA_TEST_HOTKEY"].flatMap(BallHotKey.init(rawValue:)) { key = value }
+        #endif
+        hotKey = key
         widgetOn = widget
         ballFrame = frame
         ballScale = min(3, max(0.5, scale))
@@ -446,6 +453,9 @@ final class DialogueModel {
     ///     OLYMPIA_TEST_WIDGET=0              Mac: floating ball on (1) or off (0), for this launch only
     ///     OLYMPIA_TEST_FRAME=glass           Mac: the ball's frame (metal, glass, state, bare), for this launch only
     ///     OLYMPIA_TEST_BALL_SCALE=1.5        Mac: the ball's size, 0.5…3, for this launch only
+    ///     OLYMPIA_TEST_BALL_AT=150,1040      Mac: where the ball's bottom-right corner is, for this launch only
+    ///     OLYMPIA_TEST_HOTKEY=none           Mac: the global key (controlOptionSpace, optionSpace, controlOptionA, f5, none), for this launch only
+    ///     OLYMPIA_TEST_PANEL=both            Mac: floating panels open at launch (conversation, workshop, both)
     func applyTestHooks(_ environment: [String: String] = ProcessInfo.processInfo.environment) {
         applyPreviewHooks(environment)
         if environment["OLYMPIA_TEST_THREAD"] == "1" {

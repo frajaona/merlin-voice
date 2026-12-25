@@ -109,11 +109,29 @@ struct WorkshopChip: View {
     }
 }
 
-/// The workshop in full: every request with where it stands, and the two
-/// decisions a person can take, each behind a confirmation.
+/// The workshop as a sheet of the window.
 struct WorkshopSheet: View {
-    @Environment(DialogueModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            WorkshopList()
+                .navigationTitle("Atelier")
+                .sheetChrome()
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Terminé") { dismiss() }
+                    }
+                }
+        }
+    }
+}
+
+/// The workshop in full: every request with where it stands, and the two
+/// decisions a person can take, each behind a confirmation. In the sheet,
+/// and in the Mac's floating panel.
+struct WorkshopList: View {
+    @Environment(DialogueModel.self) private var model
 
     private enum Decision: Identifiable {
         case build(WorkshopRequest)
@@ -133,71 +151,62 @@ struct WorkshopSheet: View {
 
     var body: some View {
         let workshop = model.workshop
-        NavigationStack {
-            List {
-                if let problem = workshop.problem {
-                    Section { Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(coral) }
-                } else if let notice = workshop.notice {
-                    Section { Label(notice, systemImage: "checkmark.circle.fill").foregroundStyle(OrbLook.green.color()) }
-                }
+        List {
+            if let problem = workshop.problem {
+                Section { Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(coral) }
+            } else if let notice = workshop.notice {
+                Section { Label(notice, systemImage: "checkmark.circle.fill").foregroundStyle(OrbLook.green.color()) }
+            }
 
-                if let state = workshop.state {
-                    if state.open.isEmpty {
-                        Section { Text("Rien à l'atelier.").foregroundStyle(.secondary) }
+            if let state = workshop.state {
+                if state.open.isEmpty {
+                    Section { Text("Rien à l'atelier.").foregroundStyle(.secondary) }
+                }
+                ForEach(ordered(state)) { request in
+                    Section {
+                        WorkshopRow(request: request, state: state,
+                                    busy: workshop.working.contains(request.id),
+                                    build: { decision = .build(request) },
+                                    approve: { decision = .approve(request) },
+                                    discard: { decision = .dismiss(request) })
                     }
-                    ForEach(ordered(state)) { request in
-                        Section {
-                            WorkshopRow(request: request, state: state,
-                                        busy: workshop.working.contains(request.id),
-                                        build: { decision = .build(request) },
-                                        approve: { decision = .approve(request) },
-                                        discard: { decision = .dismiss(request) })
+                }
+                let tools = state.requests(in: .active)
+                if !tools.isEmpty {
+                    Section("Fabriqués ici, actifs") {
+                        ForEach(tools) { tool in
+                            LabeledContent(tool.capability, value: tool.slug ?? "")
+                                .font(.system(size: 14))
                         }
                     }
-                    let tools = state.requests(in: .active)
-                    if !tools.isEmpty {
-                        Section("Fabriqués ici, actifs") {
-                            ForEach(tools) { tool in
-                                LabeledContent(tool.capability, value: tool.slug ?? "")
-                                    .font(.system(size: 14))
-                            }
+                }
+                if !state.log.isEmpty {
+                    Section {
+                        DisclosureGroup("Journal de l'atelier") {
+                            Text(state.log.joined(separator: "\n"))
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
                         }
                     }
-                    if !state.log.isEmpty {
-                        Section {
-                            DisclosureGroup("Journal de l'atelier") {
-                                Text(state.log.joined(separator: "\n"))
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                    .textSelection(.enabled)
-                            }
-                        }
-                    }
-                } else {
-                    Section { Text("L'atelier ne répond pas.").foregroundStyle(.secondary) }
                 }
+            } else {
+                Section { Text("L'atelier ne répond pas.").foregroundStyle(.secondary) }
             }
-            .navigationTitle("Atelier")
-            .sheetChrome()
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Terminé") { dismiss() }
-                }
+        }
+        .alert(title, isPresented: Binding(get: { decision != nil }, set: { if !$0 { decision = nil } }),
+               presenting: decision) { decision in
+            switch decision {
+            case .build(let request):
+                Button("Construire") { workshop.build(request) }
+            case .approve(let request):
+                Button("Activer") { workshop.approve(request) }
+            case .dismiss(let request):
+                Button("Écarter", role: .destructive) { workshop.dismiss(request) }
             }
-            .alert(title, isPresented: Binding(get: { decision != nil }, set: { if !$0 { decision = nil } }),
-                   presenting: decision) { decision in
-                switch decision {
-                case .build(let request):
-                    Button("Construire") { workshop.build(request) }
-                case .approve(let request):
-                    Button("Activer") { workshop.approve(request) }
-                case .dismiss(let request):
-                    Button("Écarter", role: .destructive) { workshop.dismiss(request) }
-                }
-                Button("Annuler", role: .cancel) {}
-            } message: { decision in
-                Text(explanation(decision))
-            }
+            Button("Annuler", role: .cancel) {}
+        } message: { decision in
+            Text(explanation(decision))
         }
     }
 
