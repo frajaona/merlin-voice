@@ -53,9 +53,12 @@ reason strings or `/api/offer` must be mirrored there (`ios/OlympiaCore`).
   (oMLX :8000, modèle épinglé dans `/api/status`, bot :7860, HA, workers) and
   notifies via Telegram (fallback iMessage) on ok↔fail transitions. If the
   model is missing from `/api/status` it reloads it via a 1-token ping and
-  only alerts when that fails. Rollback vers Ollama (`qwen3.6` conservé
-  déchargé sur disque) possible par env `LLM_BASE_URL=http://127.0.0.1:11434/v1`
-  + `LLM_MODEL=qwen3.6:35b-a3b-q4_K_M-ctx32k`.
+  only alerts when that fails. Rollback vers Ollama possible par env
+  `LLM_BASE_URL=http://127.0.0.1:11434/v1` + `LLM_MODEL=qwen3.6:35b-a3b-q4_K_M-ctx32k`,
+  mais **plus instantané depuis le 25/12** : Ollama.app est désinstallée et
+  `qwen3.6` n'est plus sur disque. Il faut la réinstaller,
+  `ollama pull qwen3.6:35b-a3b-q4_K_M` (~23 Go) et recréer le tag `-ctx32k`
+  (Modelfile `PARAMETER num_ctx 32768`). Voir `docs/DECISIONS.md` 2026-12-25.
 - Dashboard: `https://<host>:7860/` (vanilla JS, RTVI sur le data channel).
   Auth : Bearer token (`data/auth-token` ou `MERLIN_TOKEN`) exigé sur
   `/api/offer`, `/api/workshop*` et `/api/stop` (`dashboard_api.py`).

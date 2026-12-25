@@ -155,6 +155,9 @@ _webrtc_transport_module.RawAudioTrack.recv = _paced_recv
 # MTP + PLE SSD offload + Multilingual-Fix lm_head LoRA; measured 2026-12-15,
 # docs/DECISIONS.md). To fall back to Ollama instead, set:
 #   LLM_BASE_URL=http://127.0.0.1:11434/v1  LLM_MODEL=qwen3.6:35b-a3b-q4_K_M-ctx32k  LLM_API_KEY=ollama
+# Not instant any more (2026-12-25): Ollama.app is uninstalled, no model on disk.
+# Reinstall it, `ollama pull qwen3.6:35b-a3b-q4_K_M` (~23 GB), then recreate the
+# -ctx32k tag (Modelfile `PARAMETER num_ctx 32768`) before setting the env.
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://127.0.0.1:8000/v1")
 # Model settings (is_pinned, qwen4_ple_ssd_offload, mtp_enabled, lora_adapter,
 # trust_remote_code) live in ~/.omlx/model_settings.json (~21.4 GB resident).

@@ -387,6 +387,9 @@ Suivi des améliorations progressives. Mis à jour à chaque session de travail.
   bout-en-bout FR+EN passées (`PROBE OK`). `qwen3.6` déchargé d'Ollama (gardé
   sur disque en rollback instantané) ; poids inutilisés supprimés (`qwen4` Ollama
   ~37 Go + `Dflash2` 0,8 Go). Voir `docs/DECISIONS.md` 2026-12-15.
+  **Mise à jour 25/12 — le rollback Ollama n'est plus instantané** : `qwen3.6`
+  n'est plus sur disque, Ollama.app est vidée puis désinstallée (voir
+  `docs/DECISIONS.md` 2026-12-25 « Ollama retiré »).
 
 - **2026-12-15** — **STT Parakeet v3 MLX + latence prise de tour (`voice_guard.py`,
   `lang_profile.py`, `bot.py`)** : suite au banc sur les 64 clips réels
