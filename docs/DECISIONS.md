@@ -3005,3 +3005,58 @@ Demandes de Fred, mot pour mot : « is ollama still needed with the current setu
 - **Vérifié le 25/12 (vers 21:15 – 21:25)** : `codex exec --sandbox read-only "Réponds uniquement OK."` depuis ce dépôt répond `OK`, sans nouvelle ligne dans le journal d'Ollama ; après l'arrêt, oMLX `:8000` répond 200 avec `Qwen4-35B-A3B-oQ4e-mtp` listé, le bot `:7860` 200, la passerelle OpenClaw `:18789` 200.
 - **Non vérifié** : `ops/check-ai-stack.sh` n'a pas été relancé à la main ; si les enregistrements de tâche de fond d'Ollama encore listés par macOS disparaissent d'eux-mêmes (l'app n'étant plus dans `/Applications`, aucun processus ni tâche `launchd` Ollama ne tourne) ; le rollback Ollama lui-même n'a pas été rejoué.
 - **Notes mises à jour** : commentaire de `bot.py` (bloc `LLM_BASE_URL`), `CLAUDE.md` (Monitor), `ROADMAP.md` (entrée du 15/12), mention dans l'entrée 2026-12-15 ci-dessus. `bot.py` : commentaire seul, bot non relancé. Rien de commité.
+
+## 2026-12-25 — App Olympia Mac : écrire à la boule (« pastille »), mode Texte seul sans micro
+
+Demande de Fred, mot pour mot : « With the macos app, I want to be able to use Olympia with text only from the orb widget. What do you propose? Let's work on some design before implementing anything ». Trois dispositions dessinées sur le canevas (planche `project/MacWidgetText.dc.html` : A Pastille, B Carte, C Panneau) ; il a choisi « A · Pill ». Douze moments de la pastille dessinés (`project/MacWidgetTextPill.dc.html`), puis « Build it ».
+
+- **Ce que c'est** : un champ d'une ligne qui sort de la boule vers le milieu de l'écran (`PillPanel`, `ios/App/MacPill.swift`), la réponse dans la bulle de la boule. Rien d'autre à l'écran.
+- **Le réglage « Texte seul »** (Réglages → « Boule flottante », et menu du point : « Texte seul (sans micro) »), **coupé par défaut** : la voix reste telle quelle tant qu'on ne le coche pas (règle : les variantes restent derrière un interrupteur).
+  - En texte seul, la session s'ouvre **sans piste micro** : l'app n'en propose pas (`LinkConfig.mic = false`), ne demande pas l'autorisation du micro, et dit au serveur de ne plus attendre de son (message `signalling` / `trackStatus` de pipecat, `RTVI.audioInput(enabled:)`), sans quoi il écrit « No audio frame received » toutes les 2 s. **`bot.py` n'a pas changé.**
+  - Les réponses sont **muettes** tant que « Voix » n'est pas coché dans le menu ; coché, elle parle sans que le micro soit ouvert.
+  - Un clic sur la boule (ou le raccourci global) **ouvre ou ferme le champ** au lieu d'ouvrir le micro ; pendant qu'elle parle, il lui coupe toujours la parole. Hors ligne, ouvrir le champ lance la connexion. La boule garde sa taille de repos (elle n'écoute pas, elle ne grossit pas).
+  - Changer le réglage en cours de session rouvre la session (avec ou sans micro).
+- **En mode voix**, le champ existe aussi : menu du point → « Écrire à Olympia… » (une fois connecté). Le clic sur la boule y garde son rôle d'avant.
+- **Les règles de la planche, telles que construites** :
+  - Le champ s'ouvre du côté du milieu de l'écran (boule à gauche → champ à droite), 340 points de large, le curseur dedans. Il grandit jusqu'à trois lignes puis défile. Entrée envoie, Maj-Entrée va à la ligne, Échap ferme.
+  - Dès l'envoi : trois points dans la bulle, et le bouton Envoyer devient **Stop**. Stop l'arrête (`interrupt`), garde ce qui est déjà écrit, et le reste de la réponse est jeté s'il arrive encore. Le champ reste libre pendant qu'elle travaille.
+  - Un outil en cours est nommé dans la bulle par son nom brut (`family_lists en cours…`).
+  - La réponse s'écrit dans la bulle au fil de l'eau ; la boule bouge doucement pendant ce temps. La question suivante remplace la bulle.
+  - Au-delà de quatre lignes : coupée, avec « Suite dans Conversation › » ; un clic sur la bulle ouvre alors le panneau Conversation. Sur une réponse courte restée après fermeture, le clic rouvre le champ.
+  - Après Échap, la réponse reste 8 s, plus longtemps sous le pointeur ou si elle travaille encore.
+  - Pas de serveur : bulle d'erreur rouge, le texte tapé reste ; Entrée relance la connexion et le message part dès qu'elle est établie (dans les 20 s, s'il n'a pas été modifié).
+  - Boule en haut de l'écran : la bulle pend dessous. Au survol, au repos : « écrire · ⌃⌥ Espace » (ou « clique pour écrire » sans raccourci).
+  - Panneau Conversation ouvert : le champ se ferme, et un clic sur la boule met le curseur dans le champ du panneau (un seul endroit où écrire à la fois).
+- **Laissé de côté, exprès** : pas de réglage de la voix dans la pastille (c'est « Voix » du menu) ; pas de nom lisible pour les outils ; pas d'historique dans la pastille (c'est le panneau Conversation).
+- **Machine d'états commune (`Dialogue`, donc l'iPad aussi)** : un message écrit passe **tout de suite** à « réfléchit » (avant : seulement au premier mot du modèle) ; `stopped()` (arrêt demandé), `reply(to:)` (la réponse à un message donné), `listens` (sans micro, elle ne se remet pas à écouter après avoir parlé). Cinq tests ajoutés, 47 en tout.
+- **Fenêtres** : le champ est un panneau à part, sans bord, non activant, qui **peut** prendre le clavier (comme Spotlight) sans faire passer l'app devant ; la boule, elle, ne le prend jamais. La surface de la boule passe de 250 à 340 points de large pour la bulle de réponse (396 points pour une réponse longue).
+- **Vérifié le 25/12 (vers 22:55 – 23:25), build Debug à part (`ios/build-pill`), par les images et le journal que l'app écrit elle-même** :
+  - les douze moments, sans serveur (`OLYMPIA_TEST_PILL_SCENE`), boule à droite, à gauche, en haut à gauche et en haut à droite ;
+  - **trois vraies sessions texte seul** avec le bot local : question tapée dans le champ → points → réponse écrite dans la bulle (« 2 + 2 font 4. ») ; réponse longue arrêtée par Stop (le serveur écrit « client interrupt », plus rien n'arrive, le texte déjà écrit reste) ; champ fermé, la réponse part 8 s après ; question envoyée pendant une panne simulée, partie d'elle-même à la connexion ;
+  - **le micro reste fermé** : pendant la session, CoreAudio dit que le processus d'essai n'enregistre pas (`kAudioProcessPropertyIsRunningInput` = 0) ; côté serveur, le message `trackStatus` est reçu et aucune ligne « No audio frame » ;
+  - le clavier : de **vraies frappes** (événements clavier postés à l'app, ~2 s) arrivent dans le champ, Maj-Entrée fait une deuxième ligne, le panneau est fenêtre clé sans que l'app passe devant ; Échap ferme et garde le brouillon ; clic sur la boule ferme puis rouvre ;
+  - clic sur la bulle : ouvre le panneau Conversation (réponse longue), rouvre le champ (réponse restée) ;
+  - mode voix inchangé hors ligne (« clique pour te connecter ») ; les deux cibles se construisent (iOS : simulateur, compilation seule).
+- **Non vérifié** : **rien à la main** — le vrai pointeur (survol, clic sur la boule et sur la bulle), glisser la boule champ ouvert, le raccourci ⌃⌥ Espace, les deux lignes du menu, l'interrupteur des Réglages, le changement de mode en cours de session, « Voix » coché en texte seul (elle parle, micro fermé), le curseur mis dans le panneau Conversation, les accents par touches mortes ou une méthode de saisie, plusieurs écrans. Sur l'iPad : rien d'installé, donc le passage immédiat à « réfléchit » d'un message écrit n'y est pas vu.
+- **Outils d'essai** (Debug, pour un lancement, rien d'enregistré) : `OLYMPIA_TEST_TEXT_ONLY=1`, `OLYMPIA_TEST_PILL=open|key`, `OLYMPIA_TEST_PILL_SCENE=…`, `OLYMPIA_TEST_PILL_KEYS="…↩"`, `OLYMPIA_TEST_PILL_KEYS_AFTER`, `OLYMPIA_TEST_PILL_STOP_AFTER`, `OLYMPIA_TEST_PILL_CLOSE_AFTER`, `OLYMPIA_TEST_PILL_CLICK_AFTER`, `OLYMPIA_TEST_BALL_CLICK_AFTER=1,3`, `OLYMPIA_TEST_PILL_HOVER=ball|bubble`, `OLYMPIA_TEST_EVENTS=1` (chaque événement du serveur dans le journal). `OLYMPIA_TEST_SNAPSHOT_AFTER=3,9` prend plusieurs images ; `…-pill.png` et `…-widget.png` (boule et champ ensemble) s'ajoutent, avec la ligne `OLYMPIA pill …`. **Tout lancement avec un `OLYMPIA_TEST_PILL…` autre que `=key` ne prend pas le clavier** (on peut l'essayer pendant que quelqu'un tape).
+- **État laissé** : l'app de Fred (lancée depuis `ios/build-mac`) tourne toujours avec **l'ancien build** et n'a pas été touchée ; ses réglages comparés avant et après les essais : identiques. Le build avec la pastille est dans `ios/build-pill` (ignoré par git, 684 Mo). Les questions d'essai (2 + 2, une histoire de dragon, « dis bonjour ») sont passées par le vrai bot, en portée « famille », sans outil. Rien d'installé sur l'iPad. Rien de commité.
+
+## 2026-12-25 — App Olympia Mac : texte plus petit dans le panneau Conversation
+
+Remarque de Fred après avoir relancé l'app avec la pastille, mot pour mot : « the texts in the conversation window are too big given the available space? ». Le panneau flottant (360 points de large) reprenait les tailles de la fenêtre et de l'iPad : messages à 16 points, cinq échanges à peine dans le panneau.
+
+- **Fait** : le fil a deux jeux de tailles (`ThreadMetrics`, `ios/App/ConversationPanel.swift`). `regular` : la fenêtre et l'iPad, **inchangés**. `compact` : le panneau flottant du Mac, messages à **13 points** (la taille de corps du Mac), heure et nom à 10,5, outil à 11, marges de 16 au lieu de 20, 11 points entre deux échanges, champ à 13 points avec des boutons de 28 au lieu de 36.
+- **Vérifié le 25/12 (vers 23:30)** par deux images du panneau avec la conversation d'exemple, avant et après : sept échanges visibles au lieu de cinq, la question de Camille tient sur une ligne, rien de coupé. Les deux cibles se construisent.
+- **Non vérifié** : pas de réglage de taille (c'est une seule taille, choisie par moi : à dire si 13 est trop petit) ; le panneau Atelier n'a pas été touché.
+
+## 2026-12-25 — App Olympia Mac : panneau Conversation dans l'ordre d'une discussion, le plus récent en bas
+
+Demande de Fred, mot pour mot : « Reverse the order in the conversation window, autoscroll to bottom whenever a new text I typed is added to the conversation ».
+
+- **Fait, dans le panneau flottant du Mac seulement** (`ConversationPanel(newestLast: true)`, `ios/App/ConversationPanel.swift`) : le plus ancien en haut, le plus récent en bas, juste au-dessus du champ. **La fenêtre et l'iPad gardent le plus récent en haut** (décision du 19/08, non rediscutée : il a parlé de « the conversation window », et les variantes restent).
+- **Défilement** : chaque message tapé fait descendre le fil jusqu'en bas, où qu'on soit dans le fil. Le panneau s'ouvre sur le dernier échange, et suit la réponse qui s'écrit tant qu'on n'est pas remonté (`defaultScrollAnchor(.bottom)`). Un fil plus court que le panneau commence quand même en haut.
+- **Ce que je n'ai pas fait, exprès** : un tour à la voix ou une réponse ne ramènent pas en bas si on est remonté lire (il a demandé « text I typed »).
+- **Vérifié le 25/12 (vers 23:37)** par trois images du panneau, build à part, sans serveur : la conversation d'exemple dans le nouvel ordre ; quatre messages tapés par un interrupteur d'essai, le fil déborde et reste calé en bas à chaque message, la réponse sous chaque message visible. Les deux cibles se construisent.
+- **Non vérifié** : remonter dans le fil à la main puis taper (la descente est demandée à chaque message, mais je n'ai pas pu remonter le fil sans souris) ; une vraie réponse qui s'écrit mot à mot.
+- **Outil d'essai** : `OLYMPIA_TEST_TYPED="un|deux"` avec `OLYMPIA_TEST_THREAD=1`, sans serveur : chaque texte est tapé puis reçoit une réponse factice (`OLYMPIA_TEST_TYPED_AFTER=2`).
+

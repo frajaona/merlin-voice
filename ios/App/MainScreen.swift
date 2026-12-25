@@ -172,8 +172,11 @@ struct OrbCaption: View {
         case .speaking:
             return (english ? "tap to cut me off" : "touche pour me couper", quiet)
         case .idle, .listening:
-            if !model.micOn {
+            if !model.micOn, !model.settings.textOnly {
                 return (english ? "mic off · tap to talk" : "micro coupé · touche pour parler", .orange)
+            }
+            if model.settings.textOnly {
+                return (english ? "text only · write below" : "texte seul · écris ci-dessous", Color(white: 0.34))
             }
             if model.orb == .idle {
                 return (english ? "say “Olympia”" : "dis « Olympia »", Color(white: 0.34))
@@ -190,9 +193,14 @@ struct ButtonRow: View {
     var body: some View {
         let connected = model.dialogue.isConnected
         HStack(spacing: 12) {
-            RoundButton(symbol: model.micOn ? "mic.fill" : "mic.slash.fill",
-                        label: model.micOn ? "Couper le micro" : "Remettre le micro",
-                        tint: model.micOn ? nil : .orange) { model.toggleMic() }
+            if model.settings.textOnly {
+                RoundButton(symbol: "mic.slash.fill", label: "Micro fermé (texte seul)") {}
+                    .disabled(true)
+            } else {
+                RoundButton(symbol: model.micOn ? "mic.fill" : "mic.slash.fill",
+                            label: model.micOn ? "Couper le micro" : "Remettre le micro",
+                            tint: model.micOn ? nil : .orange) { model.toggleMic() }
+            }
             RoundButton(symbol: model.soundOn ? "speaker.wave.2.fill" : "speaker.slash.fill",
                         label: model.soundOn ? "Couper la voix" : "Remettre la voix",
                         tint: model.soundOn ? nil : .orange) { model.toggleSound() }

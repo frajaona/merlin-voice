@@ -8,6 +8,9 @@ struct LinkConfig: Equatable {
     var base: URL
     var token: String
     var lang: String
+    /// False for a text-only session: no microphone track is offered, so the
+    /// microphone is never opened and its permission never asked.
+    var mic = true
 }
 
 /// One WebRTC session with the bot, speaking exactly what
@@ -53,6 +56,7 @@ final class WebRTCLink: NSObject {
     private var statsTimer: Timer?
     private var graceTask: Task<Void, Never>?
     private var isUp = false
+    private var hasMic = true
 
     init(api: ServerAPI) {
         self.api = api
@@ -64,7 +68,8 @@ final class WebRTCLink: NSObject {
     /// `.up` follows when the data channel opens. Throws `LinkError`.
     func connect(_ config: LinkConfig) async throws {
         close()
-        if !Self.audioDisabled {
+        hasMic = config.mic
+        if config.mic, !Self.audioDisabled {
             guard await AVAudioApplication.requestRecordPermission() else { throw LinkError.microphoneDenied }
         }
         Self.configureAudioSession()
@@ -79,12 +84,16 @@ final class WebRTCLink: NSObject {
         self.pc = pc
 
         // Same shape as the dashboard: the microphone track, plus one
-        // receive-only audio transceiver for the voice.
-        let source = Self.factory.audioSource(with: constraints)
-        let track = Self.factory.audioTrack(with: source, trackId: "olympia-mic")
-        track.isEnabled = micEnabled
-        _ = pc.add(track, streamIds: ["olympia"])
-        localTrack = track
+        // receive-only audio transceiver for the voice. A text-only session
+        // offers the second alone: WebRTC opens the microphone only for a
+        // track that is sent.
+        if config.mic {
+            let source = Self.factory.audioSource(with: constraints)
+            let track = Self.factory.audioTrack(with: source, trackId: "olympia-mic")
+            track.isEnabled = micEnabled
+            _ = pc.add(track, streamIds: ["olympia"])
+            localTrack = track
+        }
         let receive = RTCRtpTransceiverInit()
         receive.direction = .recvOnly
         _ = pc.addTransceiver(of: .audio, init: receive)
@@ -170,6 +179,9 @@ final class WebRTCLink: NSObject {
         graceTask?.cancel()
         send(RTVI.ping)
         send(RTVI.clientReady(id: "cr-\(Int(Date().timeIntervalSince1970 * 1000))"))
+        // No microphone: tell the server its audio input is off, or it logs
+        // a missing-audio warning every two seconds.
+        if !hasMic { send(RTVI.audioInput(enabled: false)) }
         // Keep-alive: after its first data-channel message the server
         // declares the connection dead after 3 s of silence.
         pingTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in

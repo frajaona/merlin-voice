@@ -33,6 +33,10 @@ final class AppSettings {
     var menuBarIcon: MenuBarIcon { didSet { defaults.set(menuBarIcon.rawValue, forKey: "menuBarIcon") } }
     /// The Mac's global key: does what a click on the ball does, from any app.
     var hotKey: BallHotKey { didSet { defaults.set(hotKey.rawValue, forKey: "hotKey") } }
+    /// The Mac's ball is written to, not spoken to: the session opens without
+    /// the microphone, and a click on the ball opens a field to type in.
+    /// Changed through `DialogueModel.setTextOnly`, which reopens the session.
+    var textOnly: Bool { didSet { defaults.set(textOnly, forKey: "textOnly") } }
 
     private let defaults = UserDefaults.standard
 
@@ -54,6 +58,7 @@ final class AppSettings {
         var frame = BallFrame(rawValue: defaults.string(forKey: "ballFrame") ?? "") ?? .metal
         var scale = defaults.double(forKey: "ballScale")
         var icon = MenuBarIcon(rawValue: defaults.string(forKey: "menuBarIcon") ?? "") ?? .orb
+        var text = defaults.bool(forKey: "textOnly")
         #if DEBUG
         // For one launch only: set here, these are not written back.
         let environment = ProcessInfo.processInfo.environment
@@ -61,6 +66,7 @@ final class AppSettings {
         if let value = environment["OLYMPIA_TEST_FRAME"].flatMap(BallFrame.init(rawValue:)) { frame = value }
         if let value = environment["OLYMPIA_TEST_BALL_SCALE"].flatMap(Double.init) { scale = value }
         if let value = environment["OLYMPIA_TEST_MENUBAR"].flatMap(MenuBarIcon.init(rawValue:)) { icon = value }
+        if let value = environment["OLYMPIA_TEST_TEXT_ONLY"] { text = value == "1" }
         #endif
         var key = BallHotKey(rawValue: defaults.string(forKey: "hotKey") ?? "") ?? .controlOptionSpace
         #if DEBUG
@@ -71,6 +77,7 @@ final class AppSettings {
         ballFrame = frame
         ballScale = min(3, max(0.5, scale))
         menuBarIcon = icon
+        textOnly = text
     }
 
     var baseURL: URL? { ServerAddress.normalize(server) }
@@ -115,10 +122,14 @@ final class DialogueModel {
     private var noteTask: Task<Void, Never>?
     /// The voice was cut by a touch on the orb; it returns with the next answer.
     private var cutUntilQuiet = false
+    /// Called each time a session comes up (the Mac's pill sends what waited).
+    var onLinkUp: (@MainActor () -> Void)?
 
     init() {
         link = WebRTCLink(api: api)
         workshop = WorkshopModel(api: api, settings: settings)
+        // Text only is silent until "Voix" is ticked.
+        soundOn = !settings.textOnly
         link.onEvent = { [weak self] event in self?.handle(event) }
         pathMonitor.pathUpdateHandler = { [weak self] path in
             guard path.status == .satisfied else { return }
@@ -136,18 +147,28 @@ final class DialogueModel {
         case .offline, .error:
             connect()
         case .speaking:
+            stop()
+        case .opening:
+            break
+        case .idle, .listening, .thinking, .privacy:
+            if !micOn { toggleMic() }
+        }
+    }
+
+    /// Stops the answer in flight, spoken or still being written.
+    func stop() {
+        guard dialogue.isConnected else { return }
+        if dialogue.orb == .speaking {
             // Silence the app at once, and ask the bot to stop: it answers
             // with bot-stopped-speaking, which gives the sound back. With a
             // server that predates the interrupt message, the app just stays
             // silent until the sentence ends.
             cutUntilQuiet = true
             link.soundEnabled = false
-            link.send(RTVI.interrupt(id: "cut-\(Int(Date().timeIntervalSince1970 * 1000))"))
-        case .opening:
-            break
-        case .idle, .listening, .thinking, .privacy:
-            if !micOn { toggleMic() }
         }
+        link.send(RTVI.interrupt(id: "cut-\(Int(Date().timeIntervalSince1970 * 1000))"))
+        dialogue.stopped(now: Date())
+        refresh()
     }
 
     func toggleMic() {
@@ -167,14 +188,29 @@ final class DialogueModel {
         if wantsLink { connect() }
     }
 
+    /// Text only on or off (the Mac's ball). A live session is reopened:
+    /// the microphone is part of what is negotiated when it opens.
+    func setTextOnly(_ on: Bool) {
+        guard on != settings.textOnly else { return }
+        settings.textOnly = on
+        soundOn = !on
+        cutUntilQuiet = false
+        link.soundEnabled = soundOn
+        if wantsLink { connect() }
+    }
+
     // MARK: Link
+
+    private func config(_ base: URL) -> LinkConfig {
+        LinkConfig(base: base, token: settings.token, lang: settings.lang, mic: !settings.textOnly)
+    }
 
     func connect() {
         guard let base = settings.baseURL, !settings.token.isEmpty else {
             showSettings = true
             return
         }
-        activeConfig = LinkConfig(base: base, token: settings.token, lang: settings.lang)
+        activeConfig = config(base)
         wantsLink = true
         attempt = 0
         open()
@@ -207,7 +243,7 @@ final class DialogueModel {
         workshop.poke()
         guard wantsLink || dialogue.orb == .error else { return }
         guard let base = settings.baseURL, !settings.token.isEmpty else { return disconnect() }
-        if activeConfig != LinkConfig(base: base, token: settings.token, lang: settings.lang) || dialogue.orb == .error {
+        if activeConfig != config(base) || dialogue.orb == .error {
             connect()
         }
     }
@@ -223,6 +259,7 @@ final class DialogueModel {
         guard let config = activeConfig else { return }
         connectTask?.cancel()
         retryTask?.cancel()
+        dialogue.listens = config.mic
         dialogue.linkOpening()
         refresh()
         connectTask = Task { [weak self] in
@@ -248,10 +285,16 @@ final class DialogueModel {
             cutUntilQuiet = false
             dialogue.linkUp()
             workshop.poke()
+            refresh()
+            onLinkUp?()
+            return
         case .down:
             failed(.timeout)
             return
         case .message(let message):
+            #if DEBUG
+            if Self.logsEvents { fputs(String(format: "OLYMPIA event %.2f %@\n", Date().timeIntervalSince(Self.launched), "\(message)"), stderr) }
+            #endif
             dialogue.apply(message, now: Date())
             if case .toolStarted(_, let name) = message, Self.workshopTools.contains(name) {
                 workshop.poke()
@@ -306,9 +349,10 @@ final class DialogueModel {
     func send(_ text: String) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, dialogue.isConnected else { return }
+        // Text only: "Voix" alone decides, and it starts unticked.
         link.send(RTVI.chat(
             text: text,
-            speak: settings.speakReplies && soundOn,
+            speak: (settings.textOnly || settings.speakReplies) && soundOn,
             speaker: settings.speaker.trimmingCharacters(in: .whitespaces),
             id: "chat-\(Int(Date().timeIntervalSince1970 * 1000))"))
         dialogue.typed(text, now: Date())
@@ -379,6 +423,63 @@ final class DialogueModel {
     // MARK: Test hooks
 
     #if DEBUG
+    /// `OLYMPIA_TEST_EVENTS=1`: every event of the server on the error output.
+    static var logsEvents = false
+    static let launched = Date()
+
+    /// `OLYMPIA_TEST_PILL_SCENE`: a moment of the Mac's pill without a
+    /// server. Returns the thread entry of the question asked, whether the
+    /// field is open and what is written in it.
+    func pillScene(_ name: String) -> (turn: Int?, open: Bool, draft: String) {
+        let question = "Qu’est-ce qu’il reste à acheter ?"
+        let short = "Il reste du beurre, des œufs, du café et des éponges."
+        let long = "Lundi, rien de prévu. Mardi à 18 h, réunion à l’école. Mercredi, piscine à 14 h. Jeudi soir, dîner chez les voisins à 19 h 30. Vendredi, les encombrants passent : il faut sortir le vieux fauteuil la veille. Samedi matin, marché, puis l’anniversaire de Léa à 15 h."
+        let now = Date()
+        var sample = Dialogue()
+        sample.listens = !settings.textOnly
+        sample.timing.thinkingMax = 3600
+        sample.linkOpening()
+        sample.linkUp()
+        var turn: Int?
+        var open = true
+        var draft = ""
+        func ask(_ events: [RTVIEvent]) {
+            sample.typed(question, now: now)
+            turn = sample.entries.last?.id
+            for event in events { sample.apply(event, now: now) }
+        }
+        switch name {
+        case "typing":
+            draft = question
+        case "long":
+            draft = "Ajoute du lait, des œufs et de la farine à la liste de courses, et rappelle-moi d’acheter des piles en rentrant"
+        case "thinking":
+            ask([.botLLMStarted])
+        case "tool":
+            ask([.botLLMStarted, .toolStarted(id: "t1", name: "family_lists")])
+        case "answering":
+            ask([.botLLMStarted, .botLLMText("Il reste du beurre, des œufs,")])
+        case "answer", "closed", "next":
+            ask([.botLLMStarted, .botLLMText(short), .botLLMStopped])
+            sample.tick(now: now.addingTimeInterval(5))
+            open = name != "closed"
+            if name == "next" { draft = "Ajoute des piles à la liste\nEt du lait" }
+        case "more":
+            ask([.botLLMStarted, .botLLMText(long), .botLLMStopped])
+            sample.tick(now: now.addingTimeInterval(5))
+        case "error", "down":
+            sample.linkFailed(LinkError.timeout.message)
+            if name == "error" { draft = question }
+        case "rest":
+            open = false
+        default:
+            break
+        }
+        dialogue = sample
+        refresh()
+        return (turn, open, draft)
+    }
+
     /// The part of the test switches that only changes what is shown: the
     /// orb's state, a simulated voice, a made-up workshop. Also behind the
     /// Mac app's "Aperçu" menu.
@@ -446,6 +547,7 @@ final class DialogueModel {
     ///     OLYMPIA_TEST_SHEET=settings        opens a sheet: settings or workshop
     ///     OLYMPIA_TEST_AMPLITUDE=0.6         simulated speech level, 0…1
     ///     OLYMPIA_TEST_THREAD=1              sample conversation
+    ///     OLYMPIA_TEST_TYPED="un|deux"       with _THREAD and no server: typed turns, each answered (_TYPED_AFTER=2 s)
     ///     OLYMPIA_TEST_SERVER / _TOKEN       connect on launch with these
     ///     OLYMPIA_TEST_TRUST=1               approve the server certificate
     ///     OLYMPIA_TEST_TEXT="…"              typed (silent) once connected
@@ -463,8 +565,22 @@ final class DialogueModel {
     ///     OLYMPIA_TEST_BALL_AT=150,1040      Mac: where the ball's bottom-right corner is, for this launch only
     ///     OLYMPIA_TEST_HOTKEY=none           Mac: the global key (controlOptionSpace, optionSpace, controlOptionA, f5, none), for this launch only
     ///     OLYMPIA_TEST_PANEL=both            Mac: floating panels open at launch (conversation, workshop, both)
+    ///     OLYMPIA_TEST_TEXT_ONLY=1           Mac: text only on (1) or off (0), for this launch only
+    ///     OLYMPIA_TEST_PILL=open             Mac: the field beside the ball, shown (open) or with the keyboard (key)
+    ///     OLYMPIA_TEST_PILL_SCENE=answer     Mac: a moment of the pill without a server (open, typing, long, thinking,
+    ///                                        tool, answering, answer, next, more, closed, rest, error, down)
+    ///     OLYMPIA_TEST_PILL_KEYS="Salut↩"    Mac: typed in the field once connected (↩ Return, ⇧↩ Shift-Return, ⎋ Escape)
+    ///     OLYMPIA_TEST_PILL_KEYS_AFTER=2     Mac: seconds before those keys (default 2)
+    ///     OLYMPIA_TEST_PILL_STOP_AFTER=1     Mac: press the pill's Stop that long after she starts on the answer
+    ///     OLYMPIA_TEST_PILL_CLOSE_AFTER=5    Mac: close the field that long after launch
+    ///     OLYMPIA_TEST_PILL_CLICK_AFTER=5    Mac: click the bubble that long after launch
+    ///     OLYMPIA_TEST_BALL_CLICK_AFTER=1,3  Mac: click the ball at those times after launch
+    ///     OLYMPIA_TEST_PILL_HOVER=ball       Mac: the pointer is on the ball, or on the bubble (until it really moves there)
+    ///     OLYMPIA_TEST_EVENTS=1              every event of the server on the error output
     func applyTestHooks(_ environment: [String: String] = ProcessInfo.processInfo.environment) {
         applyPreviewHooks(environment)
+        Self.logsEvents = environment["OLYMPIA_TEST_EVENTS"] == "1"
+        _ = Self.launched
         if environment["OLYMPIA_TEST_THREAD"] == "1" {
             var sample = Dialogue()
             let start = Date().addingTimeInterval(-240)
@@ -490,6 +606,24 @@ final class DialogueModel {
             sample.apply(.botLLMText("Beurre, œufs, farine, sucre vergeoise."), now: start.addingTimeInterval(200.6))
             sample.apply(.latency(Latency(total: 1.4, stt: 0.04, llm: 0.62, tts: 0.31)), now: start.addingTimeInterval(201))
             dialogue = sample
+        }
+        // OLYMPIA_TEST_TYPED="un|deux": with the sample conversation and no
+        // server, each text is typed in turn and answered a moment later.
+        if let typed = environment["OLYMPIA_TEST_TYPED"] {
+            let after = environment["OLYMPIA_TEST_TYPED_AFTER"].flatMap(Double.init) ?? 2
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(after))
+                for text in typed.split(separator: "|").map(String.init) {
+                    guard let self else { return }
+                    self.send(text)
+                    try? await Task.sleep(for: .milliseconds(350))
+                    self.dialogue.apply(.botLLMStarted, now: Date())
+                    self.dialogue.apply(.botLLMText("Réponse d'essai à « \(text) » : assez longue pour tenir sur deux lignes dans le panneau flottant."), now: Date())
+                    self.dialogue.apply(.botLLMStopped, now: Date())
+                    self.refresh()
+                    try? await Task.sleep(for: .milliseconds(350))
+                }
+            }
         }
         if let server = environment["OLYMPIA_TEST_SERVER"], let token = environment["OLYMPIA_TEST_TOKEN"] {
             settings.server = server

@@ -100,6 +100,9 @@ struct SettingsSheet: View {
                         }
                     }
                     .disabled(!settings.widgetOn)
+                    Toggle("Texte seul : écrire à la boule, micro jamais ouvert", isOn: Binding(
+                        get: { settings.textOnly }, set: { model.setTextOnly($0) }))
+                        .disabled(!settings.widgetOn)
                     Picker("Raccourci global", selection: $settings.hotKey) {
                         ForEach(BallHotKey.allCases) { key in
                             Text(key.title).tag(key)
@@ -114,7 +117,7 @@ struct SettingsSheet: View {
                 } header: {
                     Text("Boule flottante")
                 } footer: {
-                    Text("La boule reste au-dessus des fenêtres, sur tous les bureaux ; un clic fait ce que fait un toucher sur la boule de la fenêtre, et elle se déplace en la faisant glisser. Avec elle, un point de couleur dans la barre des menus donne l'état et ouvre le menu d'Olympia ; l'app n'est dans le Dock que quand sa fenêtre est ouverte. Le raccourci global fait ce que fait un clic sur la boule, depuis n'importe quelle app. Anneau de métal : disque noir, liseré métal. Verre dépoli : le bureau se devine à travers. Anneau d'état : le liseré prend la couleur de l'état. Sans disque : la boule seule.")
+                    Text("La boule reste au-dessus des fenêtres, sur tous les bureaux ; un clic fait ce que fait un toucher sur la boule de la fenêtre, et elle se déplace en la faisant glisser. Avec elle, un point de couleur dans la barre des menus donne l'état et ouvre le menu d'Olympia ; l'app n'est dans le Dock que quand sa fenêtre est ouverte. Le raccourci global fait ce que fait un clic sur la boule, depuis n'importe quelle app. Texte seul : la session s'ouvre sans le micro, un clic sur la boule ouvre un champ où écrire (Retour envoie, Maj-Retour va à la ligne, Échap ferme) et la réponse s'affiche dans la bulle, sans voix tant que « Voix » n'est pas coché dans le menu ; changer ce réglage rouvre la session. Anneau de métal : disque noir, liseré métal. Verre dépoli : le bureau se devine à travers. Anneau d'état : le liseré prend la couleur de l'état. Sans disque : la boule seule.")
                 }
                 #endif
 

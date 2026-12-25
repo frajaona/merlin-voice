@@ -147,6 +147,16 @@ public enum RTVI {
         ])
     }
 
+    /// Not RTVI: the transport's own signalling on the same channel
+    /// (pipecat SmallWebRTC `trackStatus`). Tells the server whether the
+    /// client sends audio on its first receiver.
+    public static func audioInput(enabled: Bool) -> String {
+        encode([
+            "type": "signalling",
+            "message": ["type": "trackStatus", "receiver_index": 0, "enabled": enabled],
+        ])
+    }
+
     private static func number(_ value: Any?) -> Double? {
         // JSON booleans bridge to NSNumber too; a latency is never a boolean.
         guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }

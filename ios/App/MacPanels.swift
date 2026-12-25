@@ -40,6 +40,8 @@ final class WidgetState {
     var workshopOpen = false
     /// The chosen key could not be taken: another app holds it.
     var hotKeyRefused = false
+    /// Counts up each time the conversation's field must take the keyboard.
+    var typeRequests = 0
 
     var anyPanelOpen: Bool { conversationOpen || workshopOpen }
 }
@@ -178,7 +180,7 @@ private struct PanelFrame: View {
             Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
             switch kind {
             case .conversation:
-                ConversationPanel(typing: $typing, showsTitle: false)
+                ConversationPanel(typing: $typing, showsTitle: false, metrics: .compact, newestLast: true)
             case .workshop:
                 WorkshopList()
                     .scrollContentBackground(.hidden)
@@ -189,6 +191,9 @@ private struct PanelFrame: View {
         .clipShape(shape)
         .overlay { shape.strokeBorder(Color.white.opacity(0.16), lineWidth: 1) }
         .environment(\.colorScheme, .dark)
+        .onChange(of: state.typeRequests) { _, _ in
+            if kind == .conversation { typing = true }
+        }
     }
 
     private var head: some View {

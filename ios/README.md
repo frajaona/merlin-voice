@@ -105,3 +105,33 @@ en `…-metal.png`, sur fond transparent.
 `OLYMPIA_TEST_TEXT="…"` envoie un message écrit silencieux une fois connecté
 (avec `OLYMPIA_TEST_CUT_AFTER=1.5` : réponse à voix haute, coupée après 1,5 s) ;
 `OLYMPIA_TEST_CONNECT=0` enregistre serveur et token sans se connecter.
+
+## Mac : écrire à la boule, mode Texte seul
+
+Réglages → « Boule flottante » → « Texte seul » (ou menu du point), coupé par
+défaut. Coché : la session s'ouvre sans micro, un clic sur la boule (ou le
+raccourci global) ouvre un champ à côté d'elle, la réponse s'écrit dans la bulle.
+Entrée envoie, Maj-Entrée va à la ligne, Échap ferme, le bouton devient Stop
+pendant qu'elle répond. En mode voix : menu du point → « Écrire à Olympia… ».
+Le code : `App/MacPill.swift` ; les règles : `docs/DECISIONS.md` (25/12).
+
+Pour le regarder sans y toucher (aucun de ces lancements ne prend le clavier,
+sauf `OLYMPIA_TEST_PILL=key`) :
+
+    OLYMPIA_TEST_HOTKEY=none OLYMPIA_TEST_TEXT_ONLY=1 OLYMPIA_TEST_BALL_AT=1100,420 \
+      OLYMPIA_TEST_PILL_SCENE=answer OLYMPIA_TEST_SNAPSHOT=/tmp/pill.png OLYMPIA_TEST_SNAPSHOT_AFTER=2 \
+      build-mac/Build/Products/Debug/Olympia.app/Contents/MacOS/Olympia
+
+`OLYMPIA_TEST_PILL_SCENE` : open, typing, long, thinking, tool, answering, answer,
+next, more, closed, rest, error, down. L'image `…-widget.png` montre la boule et
+le champ ensemble ; la ligne `OLYMPIA pill …` du journal dit ce qui est affiché.
+Avec un serveur (`OLYMPIA_TEST_SERVER`, `OLYMPIA_TEST_TOKEN`, `OLYMPIA_TEST_TRUST=1`) :
+`OLYMPIA_TEST_PILL=open`, `OLYMPIA_TEST_PILL_KEYS="Bonjour↩"` (↩ Entrée, ⇧↩
+Maj-Entrée, ⎋ Échap), `OLYMPIA_TEST_PILL_STOP_AFTER=1`, `OLYMPIA_TEST_PILL_CLOSE_AFTER=5`,
+`OLYMPIA_TEST_PILL_CLICK_AFTER=5` (clic sur la bulle), `OLYMPIA_TEST_BALL_CLICK_AFTER=1,3`,
+`OLYMPIA_TEST_PILL_HOVER=ball|bubble`, `OLYMPIA_TEST_EVENTS=1` (événements du
+serveur dans le journal), `OLYMPIA_TEST_SNAPSHOT_AFTER=3,9` (plusieurs images).
+`OLYMPIA_TEST_THREAD=1 OLYMPIA_TEST_PANEL=conversation OLYMPIA_TEST_TYPED="un|deux"` :
+le panneau Conversation, où chaque texte est tapé puis reçoit une réponse factice
+(sans serveur), pour voir l'ordre et le défilement.
+

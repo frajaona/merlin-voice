@@ -90,9 +90,12 @@ struct BallMetrics {
     var talk: CGFloat { 104 * scale }
     /// Room for the shadow and the glow around the ball.
     var pad: CGFloat { max(24, talk * 0.24) }
-    /// Room for the bubble: beside the ball's edge, and above or below it.
-    static let side: CGFloat = 250
-    static let zone: CGFloat = 66
+    /// Room for the bubble: beside the ball's edge, and above or below it
+    /// (an answer of four lines over a field of three, MacPill.swift).
+    static let side: CGFloat = 340
+    static let zone: CGFloat = 176
+    /// The widest a word about the session gets; an answer may be wider.
+    static let lineWidth: CGFloat = 314
     var rim: CGFloat { 1.6 * min(2.2, max(0.8, scale)) }
 
     var size: CGSize {
@@ -112,6 +115,11 @@ final class BallPlace {
     var below = false
     /// Lined up with the ball's left edge: it is in the left half of the screen.
     var leading = false
+    /// Where the bubble is drawn in the panel, from its top-left corner;
+    /// empty when there is none.
+    var bubble = CGRect.zero
+    /// A click on the bubble does something (it holds an answer).
+    var bubbleActs = false
 }
 
 // MARK: The ball
@@ -273,15 +281,18 @@ private struct GlassDisc: NSViewRepresentable {
 // MARK: The bubble
 
 /// What the bubble says: only when there is something to say.
+/// (`content`, in MacPill.swift, puts these and an answer in order.)
 enum BallBubble {
+    /// A word about the session or the microphone.
     @MainActor
-    static func line(_ model: DialogueModel) -> (text: String, color: Color)? {
+    static func session(_ model: DialogueModel) -> (text: String, color: Color)? {
         let english = model.settings.lang == "en"
         let quiet = Color(.sRGB, red: 0.79, green: 0.8, blue: 0.85, opacity: 1)
-        let gold = OrbColor(0xFFD479).color()
         if let note = model.note { return (note, quiet) }
         switch model.orb {
         case .offline:
+            // Text only: a click opens the field, which connects.
+            if model.settings.textOnly { return (english ? "offline" : "hors ligne", quiet) }
             return (english ? "click to connect" : "clique pour te connecter", quiet)
         case .opening:
             return (model.isRetrying ? (english ? "reconnecting…" : "reconnexion…") : (english ? "connecting…" : "connexion…"), quiet)
@@ -290,19 +301,29 @@ enum BallBubble {
         case .privacy:
             return (english ? "private mode" : "mode privé", OrbColor(0xC3A8F0).color())
         case .idle, .listening, .thinking, .speaking:
-            if !model.micOn, model.orb == .idle || model.orb == .listening {
+            // Text only has no microphone to cut.
+            if !model.micOn, !model.settings.textOnly, model.orb == .idle || model.orb == .listening {
                 return (english ? "mic off · click to talk" : "micro coupé · clique pour parler", .orange)
             }
-            switch model.workshop.cue {
-            case .none:
-                return nil
-            case .building:
-                return (english ? "building a tool…" : "je fabrique un outil…", gold)
-            case .ready:
-                let count = model.workshop.state?.ready.count ?? 1
-                if english { return ("\(count) tool\(count > 1 ? "s" : "") ready · Workshop", gold) }
-                return (count > 1 ? "\(count) outils prêts · Atelier" : "1 outil prêt · Atelier", gold)
-            }
+            return nil
+        }
+    }
+
+    /// A word about the workshop, when the session has nothing to say.
+    @MainActor
+    static func workshop(_ model: DialogueModel) -> (text: String, color: Color)? {
+        guard model.dialogue.isConnected, model.orb != .privacy else { return nil }
+        let english = model.settings.lang == "en"
+        let gold = OrbColor(0xFFD479).color()
+        switch model.workshop.cue {
+        case .none:
+            return nil
+        case .building:
+            return (english ? "building a tool…" : "je fabrique un outil…", gold)
+        case .ready:
+            let count = model.workshop.state?.ready.count ?? 1
+            if english { return ("\(count) tool\(count > 1 ? "s" : "") ready · Workshop", gold) }
+            return (count > 1 ? "\(count) outils prêts · Atelier" : "1 outil prêt · Atelier", gold)
         }
     }
 }
@@ -310,27 +331,27 @@ enum BallBubble {
 /// The bubble's outline. A shape of its own: the stroke of SwiftUI's
 /// rounded rectangle came out with a stray line at each end of a pill in
 /// the app's own snapshots.
-private struct Pill: Shape {
+struct Pill: Shape {
+    var corner: CGFloat = 17
+
     func path(in rect: CGRect) -> Path {
-        let radius = min(17, rect.height / 2, rect.width / 2)
+        let radius = min(corner, rect.height / 2, rect.width / 2)
         return Path(roundedRect: rect, cornerSize: CGSize(width: radius, height: radius), style: .circular)
     }
 }
 
 private struct BubbleView: View {
-    var text: String
-    var color: Color
+    var content: BubbleContent
+    var english: Bool
 
     var body: some View {
-        Text(text)
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(color)
-            .lineLimit(2)
-            .multilineTextAlignment(.leading)
-            .fixedSize(horizontal: false, vertical: true)
+        BubbleBody(content: content, english: english)
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
             .frame(minHeight: 34)
+            // Its own height, whatever it is offered: it sits in a box
+            // with no height (BallStage).
+            .fixedSize(horizontal: false, vertical: true)
             .background {
                 Pill().fill(Color(.sRGB, red: 8 / 255, green: 8 / 255, blue: 10 / 255, opacity: 0.92))
             }
@@ -351,23 +372,37 @@ struct BallStage: View {
 
     var body: some View {
         let metrics = BallMetrics(scale: model.settings.ballScale)
-        let talk = model.orb.inDialogue
+        let pill = MacShell.pill
+        let talk = Self.grown(model)
         let side = talk ? metrics.talk : metrics.rest
+        let widest = BallMetrics.side + metrics.rest
         // A panel open beside the ball says more than the bubble, which
         // would also lie across it.
-        let line = MacShell.state.anyPanelOpen ? nil : BallBubble.line(model)
-        BallView(look: model.settings.ballFrame, state: model.orb, cue: model.workshop.cue,
+        let content = MacShell.state.anyPanelOpen
+            ? nil : BallBubble.content(model, pill, room: min(PillMetrics.answerWidth, widest))
+        let room = min(content?.isAnswer == true ? PillMetrics.answerWidth : BallMetrics.lineWidth, widest)
+        // Above the field when it is taller than the ball.
+        let lift = 10 + pill.lift(rest: metrics.rest)
+        BallView(look: model.settings.ballFrame, state: pill.isWriting ? .speaking : model.orb, cue: model.workshop.cue,
                  style: model.settings.orbStyle, palette: model.settings.orbPalette,
                  side: side, rim: metrics.rim)
             .overlay(alignment: Alignment(horizontal: place.leading ? .leading : .trailing,
                                           vertical: place.below ? .bottom : .top)) {
-                if let line {
+                if let content {
                     // A box with no height on the ball's edge: the bubble
                     // grows away from it, whatever its number of lines.
-                    BubbleView(text: line.text, color: line.color)
-                        .frame(width: BallMetrics.side + metrics.rest, alignment: place.leading ? .leading : .trailing)
+                    BubbleView(content: content, english: model.settings.lang == "en")
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { place.bubble = $0 }
+                        .onAppear { place.bubbleActs = content.isAnswer }
+                        .onChange(of: content.isAnswer) { _, acts in place.bubbleActs = acts }
+                        .onDisappear {
+                            place.bubble = .zero
+                            place.bubbleActs = false
+                        }
+                        .frame(width: room, alignment: place.leading ? .leading : .trailing)
+                        .frame(width: widest, alignment: place.leading ? .leading : .trailing)
                         .frame(height: 0, alignment: place.below ? .top : .bottom)
-                        .offset(y: place.below ? 10 : -10)
+                        .offset(y: place.below ? lift : -lift)
                         .transition(.opacity)
                 }
             }
@@ -375,8 +410,16 @@ struct BallStage: View {
             .padding(.bottom, metrics.pad + BallMetrics.zone)
             .frame(width: metrics.size.width, height: metrics.size.height, alignment: .bottomTrailing)
             .animation(.easeInOut(duration: 0.25), value: talk)
-            .animation(.easeInOut(duration: 0.2), value: line?.text)
+            .animation(.easeInOut(duration: 0.2), value: content?.kind)
+            .animation(.easeOut(duration: 0.12), value: lift)
             .accessibilityLabel("Olympia, \(model.orb.word)")
+    }
+
+    /// The ball is at its dialogue size. Written to, it keeps its size at
+    /// rest: the field sits against it.
+    @MainActor
+    static func grown(_ model: DialogueModel) -> Bool {
+        model.orb.inDialogue && !model.settings.textOnly && !MacShell.pill.isOpen
     }
 }
 
@@ -437,6 +480,12 @@ final class BallPanel: NSPanel {
         place.leading = point.x - metrics.rest / 2 < area.midX
     }
 
+    /// Where the ball is on the screen, at rest.
+    var restRect: NSRect {
+        NSRect(x: frame.minX + metrics.anchor.x - metrics.rest, y: frame.minY + metrics.anchor.y,
+               width: metrics.rest, height: metrics.rest)
+    }
+
     /// Where the ball is on the screen, at its dialogue size.
     var dialogueRect: NSRect {
         NSRect(x: frame.minX + metrics.anchor.x - metrics.talk, y: frame.minY + metrics.anchor.y,
@@ -449,17 +498,61 @@ final class BallPanel: NSPanel {
         defaults.set(Double(frame.minX + metrics.anchor.x), forKey: "ballAnchorX")
         defaults.set(Double(frame.minY + metrics.anchor.y), forKey: "ballAnchorY")
         settle()
+        MacShell.shared?.ballMoved()
     }
 
     /// Is this point of the panel (window coordinates) on the ball?
     func ballContains(_ point: NSPoint) -> Bool {
-        let side = model.orb.inDialogue ? metrics.talk : metrics.rest
+        let side = BallStage.grown(model) ? metrics.talk : metrics.rest
         let center = CGPoint(x: metrics.anchor.x - side / 2, y: metrics.anchor.y + side / 2)
         return hypot(point.x - center.x, point.y - center.y) <= side / 2 + 2
     }
 
+    /// Is this point of the panel (window coordinates) on the bubble?
+    func bubbleContains(_ point: NSPoint) -> Bool {
+        !place.bubble.isEmpty && place.bubble.contains(CGPoint(x: point.x, y: frame.height - point.y))
+    }
+
+    /// A click on the ball, or the global key. Text only: it opens the
+    /// field, takes the keyboard back to it, or closes it; while she speaks
+    /// it still cuts her off.
     func clicked() {
-        model.orbTapped()
+        if model.settings.textOnly, model.dialogue.orb != .speaking {
+            MacShell.shared?.togglePill()
+        } else {
+            model.orbTapped()
+        }
+    }
+
+    /// A click on an answer in the bubble: the whole of it when it is cut
+    /// short, else the field again.
+    func bubbleClicked() {
+        guard place.bubbleActs else { return }
+        if case .answer(_, more: true)? = BallBubble.content(model, MacShell.pill, room: place.bubble.width) {
+            MacShell.state.conversationOpen = true
+        } else if !MacShell.pill.isOpen {
+            MacShell.shared?.openPill()
+        }
+    }
+
+    #if DEBUG
+    /// `OLYMPIA_TEST_PILL_HOVER`: the pointer is where the launch says.
+    static var pointerFrozen = false
+    #endif
+
+    /// The pointer moved over the panel (nil: it left).
+    func pointer(_ point: NSPoint?) {
+        #if DEBUG
+        if Self.pointerFrozen {
+            fputs("OLYMPIA pointer \(point.map { "\($0)" } ?? "left") ball=\(point.map(ballContains) ?? false)\n", stderr)
+            return
+        }
+        #endif
+        let pill = MacShell.pill
+        let onBall = point.map(ballContains) ?? false
+        let onBubble = point.map(bubbleContains) ?? false
+        if pill.onBall != onBall { pill.onBall = onBall }
+        if pill.onBubble != onBubble { pill.onBubble = onBubble }
     }
 }
 
@@ -469,6 +562,8 @@ final class BallHost: NSHostingView<AnyView> {
     private var start = NSPoint.zero
     private var origin = NSPoint.zero
     private var dragging = false
+    private var onBall = true
+    private var hoverArea: NSTrackingArea?
 
     required init(rootView: AnyView) {
         super.init(rootView: rootView)
@@ -481,25 +576,64 @@ final class BallHost: NSHostingView<AnyView> {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let inWindow = superview?.convert(point, to: nil) ?? point
-        return ball?.ballContains(inWindow) == true ? self : nil
+        guard let ball else { return nil }
+        if ball.ballContains(inWindow) { return self }
+        // An answer in the bubble takes clicks too; nothing else does.
+        return ball.place.bubbleActs && ball.bubbleContains(inWindow) ? self : nil
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    /// Where the pointer is, for the hint under it and the answer that
+    /// stays while it is read. The panel never has the keyboard, hence
+    /// `activeAlways`.
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        ball?.pointer(event.locationInWindow)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        ball?.pointer(event.locationInWindow)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        ball?.pointer(nil)
+    }
+
     override func mouseDown(with event: NSEvent) {
+        onBall = ball?.ballContains(event.locationInWindow) ?? true
         start = NSEvent.mouseLocation
         origin = window?.frame.origin ?? .zero
         dragging = false
     }
 
     override func mouseDragged(with event: NSEvent) {
+        guard onBall else { return }
         let now = NSEvent.mouseLocation
         let (dx, dy) = (now.x - start.x, now.y - start.y)
         if !dragging, hypot(dx, dy) > 4 { dragging = true }
-        if dragging { window?.setFrameOrigin(NSPoint(x: origin.x + dx, y: origin.y + dy)) }
+        if dragging {
+            window?.setFrameOrigin(NSPoint(x: origin.x + dx, y: origin.y + dy))
+            MacShell.shared?.ballMoved()
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
+        guard onBall else {
+            ball?.bubbleClicked()
+            return
+        }
         if dragging {
             dragging = false
             ball?.dropped()
@@ -665,8 +799,18 @@ struct BallMenu: View {
             }
             Button("Déconnecter") { model.disconnect() }
         }
-        Toggle("Micro", isOn: Binding(get: { model.micOn }, set: { _ in model.toggleMic() }))
+        Toggle("Micro", isOn: Binding(get: { model.micOn && !settings.textOnly }, set: { _ in model.toggleMic() }))
+            .disabled(settings.textOnly)
         Toggle("Voix", isOn: Binding(get: { model.soundOn }, set: { _ in model.toggleSound() }))
+        Toggle("Texte seul (sans micro)", isOn: Binding(get: { settings.textOnly }, set: { model.setTextOnly($0) }))
+        Button("Écrire à Olympia…") {
+            // Once the menu has closed and given the keyboard back.
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(200))
+                MacShell.shared?.openPill()
+            }
+        }
+        .disabled(!settings.textOnly && !connected)
         if model.dialogue.onHold {
             Button("Réveiller (fin du mode privé)") { model.wake() }
         } else {
@@ -765,11 +909,14 @@ final class MacShell: NSObject, NSApplicationDelegate {
     static let model = DialogueModel()
     /// What floats beside the ball.
     static let state = WidgetState()
+    /// The field to write in, and the exchange it started.
+    static let pill = PillModel(model: model)
     static let windowID = "main"
     private(set) static weak var shared: MacShell?
     private static var opener: (() -> Void)?
 
     private var panel: BallPanel?
+    private var pillPanel: PillPanel?
     private var floating: [FloatingPanel.Kind: FloatingPanel] = [:]
     private var hotKeySet = false
     private var workshopVisible = false
@@ -818,8 +965,131 @@ final class MacShell: NSObject, NSApplicationDelegate {
         }
         watch()
         sync()
+        #if DEBUG
+        applyPillHooks()
+        #endif
         model.connectOnLaunch()
     }
+
+    #if DEBUG
+    /// The `OLYMPIA_TEST_PILL…` switches (listed with `applyTestHooks`).
+    private func applyPillHooks(_ environment: [String: String] = ProcessInfo.processInfo.environment) {
+        let pill = Self.pill
+        func seconds(_ key: String) -> Double? { environment[key].flatMap(Double.init) }
+        // Looked at from a script, the field leaves the keyboard to whoever
+        // is typing, unless the launch asks for it (OLYMPIA_TEST_PILL=key).
+        PillPanel.passive = environment["OLYMPIA_TEST_PILL"] != "key"
+            && environment.keys.contains { $0.hasPrefix("OLYMPIA_TEST_PILL") }
+        if let scene = environment["OLYMPIA_TEST_PILL_SCENE"] {
+            let made = model.pillScene(scene)
+            pill.preview(turn: made.turn, open: made.open, draft: made.draft)
+            sync()
+        }
+        if let mode = environment["OLYMPIA_TEST_PILL"] { openPill(keyboard: mode == "key") }
+        if let under = environment["OLYMPIA_TEST_PILL_HOVER"] {
+            BallPanel.pointerFrozen = true
+            pill.onBall = under == "ball"
+            pill.onBubble = under == "bubble"
+        }
+        if let keys = environment["OLYMPIA_TEST_PILL_KEYS"] {
+            let real = environment["OLYMPIA_TEST_PILL"] == "key"
+            let needsLink = environment["OLYMPIA_TEST_SERVER"] != nil
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(seconds("OLYMPIA_TEST_PILL_KEYS_AFTER") ?? 2))
+                for _ in 0..<60 where needsLink && !Self.model.dialogue.isConnected {
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+                self?.type(keys, real: real)
+                guard let after = seconds("OLYMPIA_TEST_PILL_STOP_AFTER") else { return }
+                for _ in 0..<80 where !pill.busy {
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+                try? await Task.sleep(for: .seconds(after))
+                fputs(String(format: "OLYMPIA pill stop %.2f busy=\(pill.busy)\n", Date().timeIntervalSince(DialogueModel.launched)), stderr)
+                pill.stop()
+            }
+        }
+        if let after = seconds("OLYMPIA_TEST_PILL_CLOSE_AFTER") {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(after))
+                pill.close()
+            }
+        }
+        if let times = environment["OLYMPIA_TEST_BALL_CLICK_AFTER"]?.split(separator: ",").compactMap({ Double($0) }) {
+            Task { @MainActor [weak self] in
+                var waited = 0.0
+                for time in times.sorted() {
+                    try? await Task.sleep(for: .seconds(time - waited))
+                    waited = time
+                    self?.panel?.clicked()
+                    try? await Task.sleep(for: .milliseconds(150))
+                    waited += 0.15
+                    fputs("OLYMPIA ball clicked at \(time): \(self?.pillNotes() ?? "-")\n", stderr)
+                }
+            }
+        }
+        if let after = seconds("OLYMPIA_TEST_PILL_CLICK_AFTER") {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(after))
+                self?.panel?.bubbleClicked()
+            }
+        }
+    }
+
+    /// Types in the field. `real`: as key presses through the app, which
+    /// only reach the field when it has the keyboard; else straight into
+    /// the text view, without taking the keyboard from whoever is typing.
+    private func type(_ keys: String, real: Bool) {
+        guard let editor = Self.pill.editor as? PillTextView, let window = pillPanel else {
+            fputs("OLYMPIA pill: no field to type in\n", stderr)
+            return
+        }
+        func event(_ characters: String, code: UInt16, shift: Bool) -> NSEvent? {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: shift ? .shift : [],
+                             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                             context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                             isARepeat: false, keyCode: code)
+        }
+        var shift = false
+        for character in keys {
+            switch character {
+            case "⇧":
+                shift = true
+                continue
+            case "↩":
+                let press = event("\r", code: 36, shift: shift)
+                if real, let press { NSApp.sendEvent(press) } else {
+                    editor.lastKey = press
+                    editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+                }
+            case "⎋":
+                let press = event("\u{1B}", code: 53, shift: false)
+                if real, let press { NSApp.sendEvent(press) } else {
+                    editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+                }
+            default:
+                if real, let press = event(String(character), code: 0, shift: false) { NSApp.sendEvent(press) } else {
+                    editor.insertText(String(character), replacementRange: editor.selectedRange())
+                }
+            }
+            shift = false
+        }
+        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-"
+        fputs("OLYMPIA pill typed real=\(real) key=\(window.isKeyWindow) first=\(window.firstResponder === editor) front=\(front) "
+            + "field=\"\(editor.string)\" lines=\(Self.pill.lines) open=\(Self.pill.isOpen)\n", stderr)
+    }
+
+    /// What the pill and the bubble hold, for the snapshot's notes.
+    func pillNotes() -> String {
+        let pill = Self.pill
+        let content = BallBubble.content(model, pill, room: PillMetrics.answerWidth).map { "\($0)" } ?? "-"
+        let front = NSWorkspace.shared.frontmostApplication
+        return "active=\(NSApp.isActive) front=\(front?.bundleIdentifier ?? "-")/\(front?.processIdentifier ?? 0) me=\(ProcessInfo.processInfo.processIdentifier) "
+            + "open=\(pill.isOpen) key=\(pillPanel?.isKeyWindow ?? false) lines=\(pill.lines) busy=\(pill.busy) "
+            + "writing=\(pill.isWriting) orb=\(model.orb.rawValue) draft=\"\(pill.draft)\" bubble=\(content) "
+            + "bubbleRect=\(panel?.place.bubble ?? .zero) ball=\(panel?.restRect ?? .zero) pill=\(pillPanel?.frame ?? .zero)"
+    }
+    #endif
 
     /// Runs `sync` again whenever something it reads has changed.
     private func watch() {
@@ -830,6 +1100,7 @@ final class MacShell: NSObject, NSApplicationDelegate {
             _ = model.certificateToApprove
             _ = model.workshop.showSheet
             _ = model.settings.hotKey
+            _ = Self.pill.isOpen
             _ = Self.state.conversationOpen
             _ = Self.state.workshopOpen
         } onChange: { [weak self] in
@@ -858,9 +1129,15 @@ final class MacShell: NSObject, NSApplicationDelegate {
         } else {
             panel?.orderOut(nil)
             panel = nil
+            pillPanel?.orderOut(nil)
+            pillPanel = nil
         }
         // The panels beside the ball go with it.
         let state = Self.state
+        // So does the field, and it makes way for the conversation, which
+        // opens where it is and has a field of its own.
+        if Self.pill.isOpen, !widget || state.conversationOpen { Self.pill.close() }
+        showPill()
         if !widget, state.anyPanelOpen {
             state.conversationOpen = false
             state.workshopOpen = false
@@ -909,6 +1186,54 @@ final class MacShell: NSObject, NSApplicationDelegate {
         shown.orderFrontRegardless()
     }
 
+    /// Shows the field against the ball, or hides it.
+    private func showPill() {
+        let pill = Self.pill
+        guard pill.isOpen, let ball = panel else {
+            pillPanel?.orderOut(nil)
+            return
+        }
+        let shown = pillPanel ?? PillPanel(model: model, pill: pill, place: ball.place)
+        pillPanel = shown
+        shown.place(beside: ball.restRect, leading: ball.place.leading, below: ball.place.below)
+        if !shown.isVisible { shown.orderFrontRegardless() }
+        if pill.wantsKeyboard {
+            pill.wantsKeyboard = false
+            shown.takeKeyboard()
+        }
+    }
+
+    /// Opens the field and gives it the keyboard.
+    func openPill(keyboard: Bool = true) {
+        guard panel != nil else { return }
+        if Self.state.conversationOpen { return typeInConversation() }
+        Self.pill.wantsKeyboard = keyboard
+        Self.pill.open()
+        sync()
+    }
+
+    /// A click on the ball or the global key, text only: open the field,
+    /// give it the keyboard back, or close it when it has it.
+    func togglePill() {
+        if Self.pill.isOpen, pillPanel?.isKeyWindow == true {
+            Self.pill.close()
+            sync()
+        } else {
+            openPill()
+        }
+    }
+
+    /// The conversation panel is open: its field is the one to write in.
+    private func typeInConversation() {
+        floating[.conversation]?.makeKey()
+        Self.state.typeRequests += 1
+    }
+
+    /// The ball is being dragged, or was dropped: the field follows.
+    func ballMoved() {
+        showPill()
+    }
+
     /// Opens the window, or brings it to the front.
     func showWindow(attempt: Int = 0) {
         if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
@@ -943,9 +1268,16 @@ enum MacSnapshot {
     @MainActor
     static func schedule(_ environment: [String: String] = ProcessInfo.processInfo.environment) {
         guard let path = environment["OLYMPIA_TEST_SNAPSHOT"] else { return }
-        let delay = environment["OLYMPIA_TEST_SNAPSHOT_AFTER"].flatMap(Double.init) ?? 6
+        // One time, or several ("3,9": files `to@3.png`, `to@9.png`, …).
+        let delays = (environment["OLYMPIA_TEST_SNAPSHOT_AFTER"] ?? "6").split(separator: ",").compactMap { Double($0) }.sorted()
+        let whole = path
         Task { @MainActor in
-            try? await Task.sleep(for: .seconds(delay))
+          var waited = 0.0
+          for delay in delays {
+            try? await Task.sleep(for: .seconds(delay - waited))
+            waited = delay
+            let path = delays.count > 1
+                ? whole.replacingOccurrences(of: ".png", with: String(format: "@%g.png", delay)) : whole
             func named(_ suffix: String) -> URL {
                 URL(fileURLWithPath: path.replacingOccurrences(of: ".png", with: suffix + ".png"))
             }
@@ -983,6 +1315,8 @@ enum MacSnapshot {
                 if let panel = window as? FloatingPanel {
                     write(picture(of: view, on: NSColor(srgbRed: 0.1, green: 0.12, blue: 0.19, alpha: 1)),
                           to: named("-\(panel.kind.rawValue)"))
+                } else if window is PillPanel {
+                    write(picture(of: view, on: NSColor(srgbRed: 0.1, green: 0.12, blue: 0.19, alpha: 1)), to: named("-pill"))
                 } else if window is BallPanel {
                     write(picture(of: view, on: NSColor(srgbRed: 0.1, green: 0.12, blue: 0.19, alpha: 1)), to: named("-ball"))
                     write(picture(of: view, on: NSColor(srgbRed: 0.84, green: 0.86, blue: 0.9, alpha: 1)), to: named("-ball-light"))
@@ -1002,6 +1336,26 @@ enum MacSnapshot {
             let menus = NSApp.mainMenu?.items.map(\.title).joined(separator: ", ") ?? "-"
             fputs("OLYMPIA policy=\(NSApp.activationPolicy().rawValue) menus=[\(menus)]\n", stderr)
             fputs("OLYMPIA hotkey=\(GlobalHotKey.shared.current.rawValue) refused=\(MacShell.state.hotKeyRefused)\n", stderr)
+            // The ball and the field as they sit together on the screen.
+            let parts = windows.filter { $0 is BallPanel || $0 is PillPanel }
+            if parts.contains(where: { $0 is BallPanel }), let first = parts.first {
+                let area = parts.reduce(first.frame) { $0.union($1.frame) }
+                let together = NSImage(size: area.size, flipped: false) { rect in
+                    NSColor(srgbRed: 0.1, green: 0.12, blue: 0.19, alpha: 1).setFill()
+                    rect.fill()
+                    for window in parts {
+                        guard let view = window.contentView, let bitmap = picture(of: view, on: nil) else { continue }
+                        bitmap.draw(in: window.frame.offsetBy(dx: -area.minX, dy: -area.minY), from: .zero,
+                                    operation: .sourceOver, fraction: 1, respectFlipped: false, hints: nil)
+                    }
+                    return true
+                }
+                if let data = together.tiffRepresentation {
+                    write(NSBitmapImageRep(data: data), to: named("-widget"))
+                }
+                fputs("OLYMPIA pill \(MacShell.shared?.pillNotes() ?? "-")\n", stderr)
+            }
+          }
         }
     }
 

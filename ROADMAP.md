@@ -621,8 +621,14 @@ Suivi des améliorations progressives. Mis à jour à chaque session de travail.
     boule) et **panneaux flottants** Conversation et Atelier à côté de la
     boule (menu du point) ; enregistrement du raccourci et images des
     panneaux vérifiés, **appui sur la touche, saisie, glisser, boutons
-    de l'atelier dans le panneau : à essayer par Fred** ; **reste
-    à faire** : une vraie session depuis le Mac (micro,
+    de l'atelier dans le panneau : à essayer par Fred** ; fait le 25/12 :
+    **écrire à la boule** (un champ sort de la boule, la réponse dans la
+    bulle ; Entrée envoie, Stop l'arrête, Échap ferme) et réglage
+    **« Texte seul »**, coupé par défaut, qui ouvre la session sans
+    micro ; vu par images et par trois vraies sessions texte avec le
+    bot (micro resté fermé), **rien à la main : pointeur, raccourci,
+    menu, réglage à essayer par Fred** ; **reste
+    à faire** : une vraie session **à la voix** depuis le Mac (micro,
     réseau local, écho), jamais tentée ; fait le 25/12 : **icône** de
     l'app pour l'iPad et le Mac (la sphère de rubans en parole, rendue
     par le code de la boule : `ios/tools/icon/render.sh`), dans les deux

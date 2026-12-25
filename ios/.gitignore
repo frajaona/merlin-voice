@@ -8,6 +8,7 @@ Signing.local.xcconfig
 .build/
 build/
 build-mac/
+build-pill/
 DerivedData/
 *.xcuserstate
 xcuserdata/

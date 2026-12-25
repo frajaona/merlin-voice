@@ -42,6 +42,19 @@ public struct ThreadEntry: Identifiable, Equatable, Sendable {
     public var text: String
 }
 
+/// What Olympia did in answer to one turn of the thread.
+public struct Reply: Equatable, Sendable {
+    /// Her words so far, every run of the model put end to end.
+    public var text: String
+    /// The tool she is running now.
+    public var tool: String?
+
+    public init(text: String, tool: String?) {
+        self.text = text
+        self.tool = tool
+    }
+}
+
 /// The dialogue state machine: link events and RTVI events in, orb state and
 /// conversation thread out. Pure value type; time is always passed in, so
 /// every transition is testable without a clock.
@@ -75,10 +88,17 @@ public struct Dialogue: Equatable, Sendable {
     public private(set) var deadline: Date?
 
     public var timing = Timing()
+    /// False for a session opened without a microphone (the Mac's text-only
+    /// ball): there is nobody to listen to once she has spoken.
+    public var listens = true
 
     private var followUpUntil: Date?
     private var activeTools: Set<String> = []
     private var llmRunning = false
+    /// A turn was accepted or typed and the model has not started yet.
+    private var awaited = false
+    /// The answer was stopped by hand: what still arrives of it is dropped.
+    private var halted = false
     private var openAssistantEntry: Int?
     private var toolEntries: [String: Int] = [:]
     private var nextID = 1
@@ -90,6 +110,32 @@ public struct Dialogue: Equatable, Sendable {
         case .offline, .opening, .error: return false
         default: return true
         }
+    }
+
+    /// She is at work on an answer: a turn is with the server, the model is
+    /// writing or a tool is running.
+    public var isWorking: Bool { awaited || llmRunning || !activeTools.isEmpty }
+
+    /// Her answer to the turn `entryID` of the thread, up to the next turn
+    /// someone took. Nil when that turn has left the thread.
+    public func reply(to entryID: Int) -> Reply? {
+        guard let start = entries.firstIndex(where: { $0.id == entryID }) else { return nil }
+        var parts: [String] = []
+        var tool: String?
+        loop: for entry in entries[(start + 1)...] {
+            switch entry.kind {
+            case .assistant:
+                let text = entry.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty { parts.append(text) }
+            case .tool(let running, _):
+                if running { tool = entry.text }
+            case .voice, .keyboard:
+                break loop
+            case .filtered, .notice:
+                continue
+            }
+        }
+        return Reply(text: parts.joined(separator: " "), tool: tool)
     }
 
     // MARK: Link
@@ -146,6 +192,8 @@ public struct Dialogue: Equatable, Sendable {
 
         case .botLLMStarted:
             llmRunning = true
+            awaited = false
+            halted = false
             openAssistantEntry = nil
             if orb != .speaking && orb != .privacy { think(now) }
 
@@ -156,10 +204,11 @@ public struct Dialogue: Equatable, Sendable {
             }
 
         case .botLLMText(let token):
-            appendAssistant(token, now: now)
+            if !halted { appendAssistant(token, now: now) }
 
         case .toolStarted(let id, let name):
-            guard !activeTools.contains(id) else { return }
+            guard !activeTools.contains(id), !halted else { return }
+            awaited = false
             activeTools.insert(id)
             toolEntries[id] = append(.tool(running: true, cancelled: false), name, now)
             if orb != .speaking && orb != .privacy { think(now) }
@@ -172,6 +221,7 @@ public struct Dialogue: Equatable, Sendable {
             }
 
         case .botStartedSpeaking:
+            awaited = false
             if orb != .privacy {
                 orb = .speaking
                 deadline = nil
@@ -180,13 +230,16 @@ public struct Dialogue: Equatable, Sendable {
         case .botStoppedSpeaking:
             openAssistantEntry = nil
             guard orb == .speaking else { return }
-            if llmRunning || !activeTools.isEmpty {
+            if isWorking {
                 // A spoken filler ("je cherche…") ended; the work has not.
                 think(now)
-            } else {
+            } else if listens {
                 followUpUntil = now.addingTimeInterval(timing.followUp)
                 orb = .listening
                 deadline = followUpUntil
+            } else {
+                orb = rest
+                deadline = nil
             }
 
         case .latency(let value):
@@ -198,7 +251,27 @@ public struct Dialogue: Equatable, Sendable {
     public mutating func typed(_ text: String, now: Date) {
         guard isConnected else { return }
         openAssistantEntry = nil
+        halted = false
         append(.keyboard, text, now)
+        // The server runs the model for every typed turn: say so at once,
+        // without waiting for its first event.
+        awaited = true
+        if orb != .speaking && orb != .privacy { think(now) }
+    }
+
+    /// The person stopped the answer in flight (the server was told too).
+    /// What is written stays; what still arrives of that answer is dropped.
+    public mutating func stopped(now: Date) {
+        guard isConnected else { return }
+        awaited = false
+        llmRunning = false
+        halted = true
+        openAssistantEntry = nil
+        cancelRunningTools()
+        if orb == .thinking {
+            orb = rest
+            deadline = nil
+        }
     }
 
     /// Lapses a transient state whose deadline has passed.
@@ -208,6 +281,7 @@ public struct Dialogue: Equatable, Sendable {
         if let until = followUpUntil, until <= now { followUpUntil = nil }
         switch orb {
         case .listening, .thinking:
+            awaited = false
             orb = rest
         default:
             break
@@ -236,6 +310,7 @@ public struct Dialogue: Equatable, Sendable {
             deadline = nil
             activeTools.removeAll()
             llmRunning = false
+            awaited = false
             orb = .privacy
             if !wasOnHold { append(.notice, "Mode privé", now) }
             return
@@ -251,6 +326,8 @@ public struct Dialogue: Equatable, Sendable {
         if decision.accepted {
             if let speaker = decision.speaker, !speaker.isEmpty { lastSpeaker = speaker }
             openAssistantEntry = nil
+            halted = false
+            awaited = true
             append(.voice(speaker: decision.speaker), decision.text, now)
             if orb != .speaking { think(now) }
         } else {
@@ -290,11 +367,17 @@ public struct Dialogue: Equatable, Sendable {
     private mutating func resetTransient() {
         deadline = nil
         followUpUntil = nil
-        activeTools.removeAll()
-        toolEntries.removeAll()
         llmRunning = false
+        awaited = false
+        halted = false
         openAssistantEntry = nil
         // A tool that was running when the link dropped will never report.
+        cancelRunningTools()
+    }
+
+    private mutating func cancelRunningTools() {
+        activeTools.removeAll()
+        toolEntries.removeAll()
         for index in entries.indices {
             if case .tool(running: true, _) = entries[index].kind {
                 entries[index].kind = .tool(running: false, cancelled: true)

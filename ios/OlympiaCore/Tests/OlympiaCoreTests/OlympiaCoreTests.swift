@@ -60,6 +60,16 @@ final class RTVITests: XCTestCase {
         XCTAssertEqual((object["data"] as? [String: Any])?["t"] as? String, "interrupt")
     }
 
+    func testAudioInputIsTheTransportsTrackStatus() throws {
+        let data = try XCTUnwrap(RTVI.audioInput(enabled: false).data(using: .utf8))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(json["type"] as? String, "signalling")
+        let message = try XCTUnwrap(json["message"] as? [String: Any])
+        XCTAssertEqual(message["type"] as? String, "trackStatus")
+        XCTAssertEqual(message["receiver_index"] as? Int, 0)
+        XCTAssertEqual(message["enabled"] as? Bool, false)
+    }
+
     func testClientReadyCarriesTheProtocolVersion() throws {
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(RTVI.clientReady(id: "cr-1").utf8)) as? [String: Any])
         XCTAssertEqual(object["type"] as? String, "client-ready")
@@ -198,6 +208,77 @@ final class DialogueTests: XCTestCase {
         dialogue.tick(now: at(2.2))
         XCTAssertEqual(dialogue.orb, .idle)
         XCTAssertEqual(dialogue.entries.map(\.kind), [.keyboard, .assistant])
+    }
+
+    func testATypedTurnThinksAtOnce() {
+        var dialogue = connected()
+        XCTAssertFalse(dialogue.isWorking)
+        dialogue.typed("Combien font 2 + 2 ?", now: at(0))
+        XCTAssertEqual(dialogue.orb, .thinking)
+        XCTAssertTrue(dialogue.isWorking)
+        dialogue.apply(.botLLMStarted, now: at(0.1))
+        dialogue.apply(.botLLMText("Quatre."), now: at(0.5))
+        XCTAssertTrue(dialogue.isWorking)
+        dialogue.apply(.botLLMStopped, now: at(0.6))
+        XCTAssertFalse(dialogue.isWorking)
+    }
+
+    func testStoppingKeepsWhatIsWrittenAndDropsTheRest() {
+        var dialogue = connected()
+        dialogue.typed("Raconte une histoire", now: at(0))
+        dialogue.apply(.botLLMStarted, now: at(0.1))
+        dialogue.apply(.botLLMText("Il était"), now: at(0.3))
+        dialogue.apply(.toolStarted(id: "t1", name: "brain_search"), now: at(0.4))
+        dialogue.stopped(now: at(0.5))
+        XCTAssertEqual(dialogue.orb, .idle)
+        XCTAssertFalse(dialogue.isWorking)
+        XCTAssertNil(dialogue.deadline)
+        // The tail of the stopped answer still on its way.
+        dialogue.apply(.botLLMText(" une fois"), now: at(0.6))
+        dialogue.apply(.toolStopped(id: "t1", cancelled: true), now: at(0.7))
+        dialogue.apply(.botLLMStopped, now: at(0.8))
+        XCTAssertEqual(dialogue.entries.map(\.text), ["Raconte une histoire", "Il était", "brain_search"])
+        XCTAssertEqual(dialogue.entries.last?.kind, .tool(running: false, cancelled: true))
+        XCTAssertEqual(dialogue.orb, .idle)
+        // The next turn is heard again.
+        dialogue.typed("Et 2 + 2 ?", now: at(5))
+        dialogue.apply(.botLLMStarted, now: at(5.1))
+        dialogue.apply(.botLLMText("Quatre."), now: at(5.2))
+        XCTAssertEqual(dialogue.entries.last?.text, "Quatre.")
+    }
+
+    func testAReplyGathersEveryRunUpToTheNextTurn() throws {
+        var dialogue = connected()
+        dialogue.typed("Qu'est-ce qu'il reste à acheter ?", now: at(0))
+        let question = try XCTUnwrap(dialogue.entries.last?.id)
+        XCTAssertEqual(dialogue.reply(to: question), Reply(text: "", tool: nil))
+        dialogue.apply(.botLLMStarted, now: at(0.1))
+        dialogue.apply(.botLLMText("Je regarde. "), now: at(0.2))
+        dialogue.apply(.toolStarted(id: "t1", name: "family_lists"), now: at(0.3))
+        XCTAssertEqual(dialogue.reply(to: question), Reply(text: "Je regarde.", tool: "family_lists"))
+        dialogue.apply(.toolStopped(id: "t1", cancelled: false), now: at(1))
+        dialogue.apply(.botLLMStarted, now: at(1.1))
+        dialogue.apply(.botLLMText("Il reste du beurre."), now: at(1.3))
+        XCTAssertEqual(dialogue.reply(to: question), Reply(text: "Je regarde. Il reste du beurre.", tool: nil))
+        // Someone else's turn and its answer are not part of it.
+        dialogue.apply(accepted("Olympia, quelle heure est-il ?"), now: at(30))
+        dialogue.apply(.botLLMStarted, now: at(30.1))
+        dialogue.apply(.botLLMText("Midi."), now: at(30.2))
+        XCTAssertEqual(dialogue.reply(to: question)?.text, "Je regarde. Il reste du beurre.")
+        XCTAssertNil(dialogue.reply(to: 9999))
+    }
+
+    func testWithoutAMicrophoneNothingListensAfterSheSpeaks() {
+        var dialogue = connected()
+        dialogue.listens = false
+        dialogue.typed("Bonjour", now: at(0))
+        dialogue.apply(.botLLMStarted, now: at(0.1))
+        dialogue.apply(.botLLMStopped, now: at(0.4))
+        dialogue.apply(.botStartedSpeaking, now: at(0.5))
+        XCTAssertEqual(dialogue.orb, .speaking)
+        dialogue.apply(.botStoppedSpeaking, now: at(2))
+        XCTAssertEqual(dialogue.orb, .idle)
+        XCTAssertNil(dialogue.deadline)
     }
 
     func testEachLLMRunOpensItsOwnEntry() {
