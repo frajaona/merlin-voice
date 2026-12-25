@@ -94,6 +94,12 @@ struct SettingsSheet: View {
                         Text("Taille : \(Int((settings.ballScale * 100).rounded())) %")
                     }
                     .disabled(!settings.widgetOn)
+                    Picker("Icône de la barre des menus", selection: $settings.menuBarIcon) {
+                        ForEach(MenuBarIcon.allCases) { icon in
+                            Text(icon.title).tag(icon)
+                        }
+                    }
+                    .disabled(!settings.widgetOn)
                     Picker("Raccourci global", selection: $settings.hotKey) {
                         ForEach(BallHotKey.allCases) { key in
                             Text(key.title).tag(key)

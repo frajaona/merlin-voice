@@ -56,7 +56,7 @@ struct OlympiaApp: App {
             BallMenu()
                 .environment(model)
         } label: {
-            Image(nsImage: BallDot.image(model.orb))
+            Image(nsImage: BallDot.image(model.orb, style: model.settings.menuBarIcon, palette: model.settings.orbPalette))
                 .accessibilityLabel("Olympia, \(model.orb.word)")
         }
     }

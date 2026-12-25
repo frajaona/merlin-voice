@@ -29,6 +29,23 @@ enum BallFrame: String, CaseIterable, Identifiable {
     }
 }
 
+/// What sits in the Mac's menu bar (Réglages → Boule flottante).
+enum MenuBarIcon: String, CaseIterable, Identifiable {
+    /// The orb in small: rings of light in the state's colours.
+    case orb
+    /// The first one: a dot of the state's colour.
+    case dot
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .orb: return "Orbe"
+        case .dot: return "Point de couleur"
+        }
+    }
+}
+
 #if os(macOS)
 import AppKit
 
@@ -494,14 +511,117 @@ final class BallHost: NSHostingView<AnyView> {
 
 // MARK: The menu bar
 
-/// The dot in the menu bar: the state's colour. A ring when there is no
-/// session, half full while one opens.
+/// The picture in the menu bar. `orb`: the ribbon orb in small, three rings
+/// of light in the state's colours over the pool of light, spread as the
+/// orb's ribbons are in that state (one tight band while it thinks, a wide
+/// sweep while it listens). `dot`: the state's colour; a ring when there is
+/// no session, half full while one opens.
 @MainActor
 enum BallDot {
-    private static var cache: [OrbState: NSImage] = [:]
+    private struct Key: Hashable {
+        var state: OrbState
+        var style: MenuBarIcon
+        var palette: OrbPalette
+    }
 
-    static func image(_ state: OrbState) -> NSImage {
-        if let image = cache[state] { return image }
+    private static var cache: [Key: NSImage] = [:]
+
+    static func image(_ state: OrbState, style: MenuBarIcon = .orb, palette: OrbPalette = .sphere) -> NSImage {
+        let key = Key(state: state, style: style, palette: style == .dot ? .sphere : palette)
+        if let image = cache[key] { return image }
+        let image = style == .dot ? dot(state) : orb(state, palette)
+        image.isTemplate = false
+        cache[key] = image
+        return image
+    }
+
+    /// Each ring: how far it turns, its share of the state's spread, its
+    /// width and how solid it is.
+    private static let rings: [(turn: Double, share: Double, width: Double, alpha: Double)] = [
+        (-0.62, 1.0, 1.35, 1.0), (0.46, 0.8, 1.15, 0.9), (1.42, 0.62, 0.95, 0.8),
+    ]
+
+    private static func orb(_ state: OrbState, _ palette: OrbPalette) -> NSImage {
+        let look = OrbLook.of(state, palette: palette)
+        // The orb's colours are made for a black ground. A menu bar is light
+        // or dark with the wallpaper: keep the hue, bring the darkest ones up
+        // and the palest ones down so the rings read on both.
+        func tuned(_ color: OrbColor) -> OrbColor {
+            let light = 0.3 * color.r + 0.59 * color.g + 0.11 * color.b
+            if light < 0.34 { return color.mixed(with: look.highlight, 0.55) }
+            if light > 0.74 { return color.mixed(with: look.ribbonA, 0.35) }
+            return color
+        }
+        func cg(_ color: OrbColor, _ alpha: Double = 1) -> CGColor {
+            CGColor(srgbRed: color.r, green: color.g, blue: color.b, alpha: alpha)
+        }
+        let a = tuned(look.ribbonA), b = tuned(look.ribbonB), hot = tuned(look.highlight)
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        return NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            let centre = CGPoint(x: rect.midX, y: rect.midY)
+            let radius = 6.7
+            let live = state != .offline
+
+            // The pool of light at the bottom of the sphere. One colour that
+            // fades out: fading toward the orb's dark pool leaves a grey
+            // smudge on a light menu bar.
+            let glow = look.pool.mixed(with: b, 0.5)
+            if live, let pool = CGGradient(colorsSpace: space, colors: [
+                cg(glow, 0.55 * min(1, look.glow)), cg(glow, 0),
+            ] as CFArray, locations: [0, 1]) {
+                context.saveGState()
+                context.addEllipse(in: CGRect(x: centre.x - radius, y: centre.y - radius, width: 2 * radius, height: 2 * radius))
+                context.clip()
+                context.drawRadialGradient(pool, startCenter: CGPoint(x: centre.x, y: centre.y - radius * 0.5), startRadius: 0,
+                                           endCenter: CGPoint(x: centre.x, y: centre.y - radius * 0.35), endRadius: radius * 1.15,
+                                           options: [])
+                context.restoreGState()
+            }
+
+            // Embers while it works: three as it thinks, two as it speaks.
+            if look.embers > 0.5 {
+                context.setFillColor(CGColor(srgbRed: 1, green: 0.78, blue: 0.36, alpha: 0.95))
+                for (x, y, size) in [(-1.7, -0.6, 1.0), (1.3, 0.7, 0.9), (0.2, -2.3, 0.8)].prefix(look.embers > 0.8 ? 3 : 2) {
+                    context.fillEllipse(in: CGRect(x: centre.x + x - size / 2, y: centre.y + y - size / 2, width: size, height: size))
+                }
+            }
+
+            // The rings, the back one first.
+            for (index, ring) in rings.enumerated().reversed() {
+                if !live && index > 0 { continue }
+                let flat = 1 - 0.62 * look.spread * ring.share
+                var turn = CGAffineTransform(translationX: centre.x, y: centre.y).rotated(by: ring.turn)
+                let ellipse = CGPath(ellipseIn: CGRect(x: -radius, y: -radius * flat, width: 2 * radius, height: 2 * radius * flat),
+                                     transform: &turn)
+                let band = ellipse.copy(strokingWithWidth: live ? ring.width : 1.2, lineCap: .round, lineJoin: .round, miterLimit: 4)
+                let from = index == 1 ? b : a
+                let to = index == 0 ? b : (index == 1 ? a : hot)
+                // Its light.
+                context.saveGState()
+                context.setShadow(offset: .zero, blur: 1.5, color: cg(from, live ? 0.45 * min(1, look.glow) : 0))
+                context.setFillColor(cg(from, ring.alpha))
+                context.addPath(band)
+                context.fillPath()
+                context.restoreGState()
+                // Its colours, running along it.
+                if let run = CGGradient(colorsSpace: space, colors: [cg(from, ring.alpha), cg(to, ring.alpha)] as CFArray,
+                                        locations: [0, 1]) {
+                    context.saveGState()
+                    context.addPath(band)
+                    context.clip()
+                    let along = CGPoint(x: cos(ring.turn) * radius, y: sin(ring.turn) * radius)
+                    context.drawLinearGradient(run, start: CGPoint(x: centre.x - along.x, y: centre.y - along.y),
+                                               end: CGPoint(x: centre.x + along.x, y: centre.y + along.y),
+                                               options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+                    context.restoreGState()
+                }
+            }
+            return true
+        }
+    }
+
+    private static func dot(_ state: OrbState) -> NSImage {
         let color = NSColor(srgbRed: state.signal.r, green: state.signal.g, blue: state.signal.b, alpha: 1)
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
             let dot = NSBezierPath(ovalIn: rect.insetBy(dx: 4.25, dy: 4.25))
@@ -520,8 +640,6 @@ enum BallDot {
             dot.stroke()
             return true
         }
-        image.isTemplate = false
-        cache[state] = image
         return image
     }
 }
@@ -662,6 +780,20 @@ final class MacShell: NSObject, NSApplicationDelegate {
     static func adopt(_ action: OpenWindowAction) {
         opener = { action(id: windowID) }
     }
+
+    #if DEBUG
+    /// `OLYMPIA_TEST_DOTS=/path/to.png`: write every menu-bar picture
+    /// (`to.png` enlarged, `to-2x.png` at the screen's size) and quit before
+    /// anything is shown, so it can run beside the app someone is using.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        guard let path = ProcessInfo.processInfo.environment["OLYMPIA_TEST_DOTS"] else { return }
+        for (suffix, scale) in [("", 8), ("-2x", 2)] {
+            let url = URL(fileURLWithPath: path.replacingOccurrences(of: ".png", with: suffix + ".png"))
+            try? MacSnapshot.dotSheet(scale: scale)?.representation(using: .png, properties: [:])?.write(to: url)
+        }
+        exit(0)
+    }
+    #endif
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.shared = self
@@ -871,6 +1003,39 @@ enum MacSnapshot {
             fputs("OLYMPIA policy=\(NSApp.activationPolicy().rawValue) menus=[\(menus)]\n", stderr)
             fputs("OLYMPIA hotkey=\(GlobalHotKey.shared.current.rawValue) refused=\(MacShell.state.hotKeyRefused)\n", stderr)
         }
+    }
+
+    /// Every menu-bar picture: one column per state (offline, opening, idle,
+    /// listening, thinking, speaking, privacy, error); rows: the orb in the
+    /// Sphere colours, in the Olympia colours, the dot; each on a dark bar
+    /// (left half) and on a light one (right half).
+    @MainActor
+    static func dotSheet(scale: Int) -> NSBitmapImageRep? {
+        let states: [OrbState] = [.offline, .opening, .idle, .listening, .thinking, .speaking, .privacy, .error]
+        let rows: [(MenuBarIcon, OrbPalette)] = [(.orb, .sphere), (.orb, .olympia), (.dot, .sphere)]
+        let cell = 24, half = states.count * cell
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2 * half * scale, pixelsHigh: rows.count * cell * scale,
+                                            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        // Before the context is made: it takes its scale from the size in points.
+        bitmap.size = NSSize(width: 2 * half, height: rows.count * cell)
+        guard let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        NSColor(srgbRed: 0.13, green: 0.14, blue: 0.18, alpha: 1).setFill()
+        NSRect(x: 0, y: 0, width: half, height: rows.count * cell).fill()
+        NSColor(srgbRed: 0.9, green: 0.91, blue: 0.93, alpha: 1).setFill()
+        NSRect(x: half, y: 0, width: half, height: rows.count * cell).fill()
+        for (row, look) in rows.enumerated() {
+            for (column, state) in states.enumerated() {
+                let image = BallDot.image(state, style: look.0, palette: look.1)
+                for side in 0..<2 {
+                    image.draw(in: NSRect(x: side * half + column * cell + 3, y: (rows.count - 1 - row) * cell + 3, width: 18, height: 18))
+                }
+            }
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        return bitmap
     }
 }
 #endif
