@@ -62,6 +62,7 @@ struct ConversationPanel: View {
 
             TextField(connected ? "Écrire à Olympia…" : "Connecte-toi pour écrire…", text: $draft)
                 .focused(typing)
+                .textFieldStyle(.plain)  // The Mac would draw its own box inside the capsule.
                 .submitLabel(.send)
                 .onSubmit(submit)
                 .font(.system(size: 16))

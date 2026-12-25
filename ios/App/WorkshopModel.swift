@@ -4,7 +4,7 @@ import OlympiaCore
 
 /// The workshop as the app sees it: polled from `GET /api/workshop`, the
 /// endpoint the web dashboard uses. It needs the server and the token, not a
-/// voice session, so the star can be there before anyone connects.
+/// voice session, so the strand can be there before anyone connects.
 @MainActor
 @Observable
 final class WorkshopModel {
@@ -100,7 +100,7 @@ final class WorkshopModel {
             if fresh != state { state = fresh }
         } catch {
             guard !Task.isCancelled else { return }
-            // A star that says "being built" for hours because the Mac went
+            // A strand that says "being built" for hours because the Mac went
             // to sleep would be a lie: after three misses, show nothing.
             failures += 1
             if failures >= 3, state != nil { state = nil }
@@ -161,12 +161,20 @@ final class WorkshopModel {
     }
 
     #if DEBUG
-    /// Shows a workshop that does not exist, to look at the star and the
+    /// Shows a workshop that does not exist, to look at the strand and the
     /// sheet without launching a real build.
     func freeze(_ sample: WorkshopState) {
         frozen = true
         stop()
         state = sample
+    }
+
+    /// Back to the server's workshop.
+    func unfreeze() {
+        guard frozen else { return }
+        frozen = false
+        state = nil
+        if visible { restart() }
     }
     #endif
 }

@@ -1,10 +1,12 @@
-# Olympia — native iPhone / iPad client for Merlin Voice.
+# Olympia — native iPhone / iPad / Mac client for Merlin Voice.
+# Two targets share the sources in App/: Olympia (iOS) and OlympiaMac (macOS).
 # The Xcode project is generated: `xcodegen generate` in this folder.
 name: Olympia
 options:
   bundleIdPrefix: com.merlin
   deploymentTarget:
     iOS: "18.0"
+    macOS: "15.0"
   createIntermediateGroups: true
   developmentLanguage: fr
 
@@ -57,3 +59,32 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+
+  # The Mac app: same screens, same orb. Not sandboxed (it talks to the
+  # house's Mac over the local network and keeps its token in the keychain).
+  OlympiaMac:
+    type: application
+    platform: macOS
+    sources:
+      - App
+    dependencies:
+      - package: OlympiaCore
+      - package: WebRTC
+    settings:
+      base:
+        PRODUCT_NAME: Olympia
+        PRODUCT_BUNDLE_IDENTIFIER: com.merlin.olympia.mac
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+        ENABLE_HARDENED_RUNTIME: NO
+    info:
+      path: Mac/Info.plist
+      properties:
+        CFBundleDisplayName: Olympia
+        LSApplicationCategoryType: public.app-category.utilities
+        NSMicrophoneUsageDescription: Olympia t'écoute pendant une session, pour te répondre.
+        NSLocalNetworkUsageDescription: Olympia se connecte à l'assistante qui tourne sur le Mac de la maison.
+        ITSAppUsesNonExemptEncryption: false

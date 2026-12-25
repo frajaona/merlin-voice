@@ -2,7 +2,6 @@ import Foundation
 import Network
 import Observation
 import OlympiaCore
-import UIKit
 
 /// What the person chose, kept across launches. The token is in the Keychain.
 @MainActor
@@ -21,6 +20,10 @@ final class AppSettings {
     /// Open the session, microphone included, as soon as the app opens.
     var autoConnect: Bool { didSet { defaults.set(autoConnect, forKey: "autoConnect") } }
     var panelOpen: Bool { didSet { defaults.set(panelOpen, forKey: "panelOpen") } }
+    /// Which animation the orb wears, and how: to compare them on the device.
+    var orbStyle: OrbStyle { didSet { defaults.set(orbStyle.rawValue, forKey: "orbStyle") } }
+    var orbPalette: OrbPalette { didSet { defaults.set(orbPalette.rawValue, forKey: "orbPalette") } }
+    var orbLarge: Bool { didSet { defaults.set(orbLarge, forKey: "orbLarge") } }
 
     private let defaults = UserDefaults.standard
 
@@ -34,6 +37,9 @@ final class AppSettings {
         keepAwake = defaults.bool(forKey: "keepAwake")
         autoConnect = defaults.bool(forKey: "autoConnect")
         panelOpen = defaults.bool(forKey: "panelOpen")
+        orbStyle = OrbStyle(rawValue: defaults.string(forKey: "orbStyle") ?? "") ?? .ribbons
+        orbPalette = OrbPalette(rawValue: defaults.string(forKey: "orbPalette") ?? "") ?? .sphere
+        orbLarge = defaults.bool(forKey: "orbLarge")
     }
 
     var baseURL: URL? { ServerAddress.normalize(server) }
@@ -62,7 +68,7 @@ final class DialogueModel {
     var orb: OrbState { orbOverride ?? dialogue.orb }
 
     private let api = ServerAPI()
-    /// Tools being built for Olympia: the star on the orb, the sheet.
+    /// Tools being built for Olympia: the gold strand on the orb, the sheet.
     let workshop: WorkshopModel
     /// Olympia's own tools that change the workshop: when she calls one,
     /// the app looks at the workshop at once instead of at its next round.
@@ -336,28 +342,26 @@ final class DialogueModel {
                 self.refresh()
             }
         }
-        UIApplication.shared.isIdleTimerDisabled = settings.keepAwake && dialogue.isConnected
+        KeepAwake.set(settings.keepAwake && dialogue.isConnected)
     }
 
     // MARK: Test hooks
 
     #if DEBUG
-    /// Looks at any state in the simulator without a server, or drives a
-    /// real session without touching the screen. Debug builds only.
-    ///
-    ///     OLYMPIA_TEST_STATE=speaking        orb state to show
-    ///     OLYMPIA_TEST_AMPLITUDE=0.6         simulated speech level, 0…1
-    ///     OLYMPIA_TEST_THREAD=1              sample conversation
-    ///     OLYMPIA_TEST_SERVER / _TOKEN       connect on launch with these
-    ///     OLYMPIA_TEST_TRUST=1               approve the server certificate
-    ///     OLYMPIA_TEST_TEXT="…"              typed (silent) once connected
-    ///     OLYMPIA_TEST_CUT_AFTER=1.5         with _TEXT: answer out loud, touch the orb after 1.5 s of speech
-    ///     OLYMPIA_TEST_NO_AUDIO=1            session without microphone or voice
-    ///     OLYMPIA_TEST_CONNECT=0             store server and token, do not connect
-    ///     OLYMPIA_TEST_LEVELS=1              log the audio levels every second
-    ///     OLYMPIA_TEST_RAWMIC=1              measure the raw microphone before connecting
-    ///     OLYMPIA_TEST_WORKSHOP=building     a made-up workshop: building, ready, failed or queued
-    func applyTestHooks(_ environment: [String: String] = ProcessInfo.processInfo.environment) {
+    /// The part of the test switches that only changes what is shown: the
+    /// orb's state, a simulated voice, a made-up workshop. Also behind the
+    /// Mac app's "Aperçu" menu.
+    func applyPreviewHooks(_ environment: [String: String]) {
+        if let style = environment["OLYMPIA_TEST_ORB"].flatMap(OrbStyle.init(rawValue:)) {
+            settings.orbStyle = style
+        }
+        if let palette = environment["OLYMPIA_TEST_PALETTE"].flatMap(OrbPalette.init(rawValue:)) {
+            settings.orbPalette = palette
+        }
+        if let sheet = environment["OLYMPIA_TEST_SHEET"] {
+            showSettings = sheet == "settings"
+            workshop.showSheet = sheet == "workshop"
+        }
         if let stage = environment["OLYMPIA_TEST_WORKSHOP"] {
             let status = ["building": "building", "ready": "built", "failed": "failed"][stage] ?? "pending"
             let now = Date()
@@ -390,6 +394,38 @@ final class DialogueModel {
         if let amplitude = environment["OLYMPIA_TEST_AMPLITUDE"].flatMap(Double.init) {
             SoundLevel.shared.simulate(amplitude)
         }
+        if let state = environment["OLYMPIA_TEST_STATE"].flatMap(OrbState.init(rawValue:)) {
+            orbOverride = state
+        }
+    }
+
+    /// Back to the real state, the real sound and the real workshop.
+    func clearPreview() {
+        orbOverride = nil
+        SoundLevel.shared.simulate(nil)
+        workshop.unfreeze()
+    }
+
+    /// Looks at any state in the simulator without a server, or drives a
+    /// real session without touching the screen. Debug builds only.
+    ///
+    ///     OLYMPIA_TEST_STATE=speaking        orb state to show
+    ///     OLYMPIA_TEST_ORB=fluid             orb animation (ribbons, fluid, dots, mesh, bubble, atlas); it stays chosen
+    ///     OLYMPIA_TEST_PALETTE=olympia       colours of the ribbons and the bubble (sphere, olympia); it stays chosen
+    ///     OLYMPIA_TEST_SHEET=settings        opens a sheet: settings or workshop
+    ///     OLYMPIA_TEST_AMPLITUDE=0.6         simulated speech level, 0…1
+    ///     OLYMPIA_TEST_THREAD=1              sample conversation
+    ///     OLYMPIA_TEST_SERVER / _TOKEN       connect on launch with these
+    ///     OLYMPIA_TEST_TRUST=1               approve the server certificate
+    ///     OLYMPIA_TEST_TEXT="…"              typed (silent) once connected
+    ///     OLYMPIA_TEST_CUT_AFTER=1.5         with _TEXT: answer out loud, touch the orb after 1.5 s of speech
+    ///     OLYMPIA_TEST_NO_AUDIO=1            session without microphone or voice
+    ///     OLYMPIA_TEST_CONNECT=0             store server and token, do not connect
+    ///     OLYMPIA_TEST_LEVELS=1              log the audio levels every second
+    ///     OLYMPIA_TEST_RAWMIC=1              measure the raw microphone before connecting
+    ///     OLYMPIA_TEST_WORKSHOP=building     a made-up workshop: building, ready, failed or queued
+    func applyTestHooks(_ environment: [String: String] = ProcessInfo.processInfo.environment) {
+        applyPreviewHooks(environment)
         if environment["OLYMPIA_TEST_THREAD"] == "1" {
             var sample = Dialogue()
             let start = Date().addingTimeInterval(-240)
@@ -415,9 +451,6 @@ final class DialogueModel {
             sample.apply(.botLLMText("Beurre, œufs, farine, sucre vergeoise."), now: start.addingTimeInterval(200.6))
             sample.apply(.latency(Latency(total: 1.4, stt: 0.04, llm: 0.62, tts: 0.31)), now: start.addingTimeInterval(201))
             dialogue = sample
-        }
-        if let state = environment["OLYMPIA_TEST_STATE"].flatMap(OrbState.init(rawValue:)) {
-            orbOverride = state
         }
         if let server = environment["OLYMPIA_TEST_SERVER"], let token = environment["OLYMPIA_TEST_TOKEN"] {
             settings.server = server

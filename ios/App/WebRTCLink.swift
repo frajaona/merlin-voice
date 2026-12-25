@@ -204,11 +204,13 @@ final class WebRTCLink: NSObject {
                     let line = String(format: "OLYMPIA raw %@ level=%.3e energy=%.3e duration=%.1f", stat.type, level, energy, duration)
                     Self.log.notice("\(line, privacy: .public)")
                 }
+                #if os(iOS)
                 let session = AVAudioSession.sharedInstance()
                 let inputs = session.currentRoute.inputs.map { "\($0.portType.rawValue)/\($0.portName)" }.joined(separator: ",")
                 let outputs = session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")
                 let state = "OLYMPIA session category=\(session.category.rawValue) mode=\(session.mode.rawValue) in=[\(inputs)] out=[\(outputs)] inputAvailable=\(session.isInputAvailable) inputMuted=\(AVAudioApplication.shared.isInputMuted) permission=\(AVAudioApplication.shared.recordPermission.rawValue) rate=\(session.sampleRate)"
                 Self.log.notice("\(state, privacy: .public)")
+                #endif
             }
             for stat in report.statistics.values {
                 guard stat.values["kind"] as? String == "audio",
@@ -225,7 +227,10 @@ final class WebRTCLink: NSObject {
     /// loudspeaker (not the earpiece), Bluetooth allowed. Together with the
     /// `audio` background mode this keeps the session alive with the screen
     /// locked or the app in the background.
+    /// The Mac has no audio session to set up: WebRTC opens the default
+    /// microphone and loudspeaker, with its own echo cancellation.
     private static func configureAudioSession() {
+        #if os(iOS)
         if audioDisabled {
             // WebRTC never starts its audio unit: signalling, data channel
             // and RTVI can be exercised where there is no usable microphone.
@@ -238,6 +243,7 @@ final class WebRTCLink: NSObject {
         configuration.mode = AVAudioSession.Mode.videoChat.rawValue
         configuration.categoryOptions = [.defaultToSpeaker, .allowBluetoothHFP]
         RTCAudioSessionConfiguration.setWebRTC(configuration)
+        #endif
     }
 }
 

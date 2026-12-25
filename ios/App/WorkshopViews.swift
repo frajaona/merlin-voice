@@ -19,7 +19,7 @@ private let buildExplanation = "Un agent écrit l'outil sur le Mac : une à quel
     + "Rien ne sera activé sans ton accord."
 
 /// One line under the orb, only when the workshop holds something. It says
-/// in words what the star says in light, and opens the sheet.
+/// in words what the strand says in light, and opens the sheet.
 struct WorkshopChip: View {
     @Environment(DialogueModel.self) private var model
     @State private var confirming: WorkshopRequest?
@@ -178,7 +178,7 @@ struct WorkshopSheet: View {
                 }
             }
             .navigationTitle("Atelier")
-            .navigationBarTitleDisplayMode(.inline)
+            .sheetChrome()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Terminé") { dismiss() }

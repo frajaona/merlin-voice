@@ -19,6 +19,7 @@ enum MicProbe {
             log.notice("OLYMPIA rawmic permission denied")
             return
         }
+        #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.record, mode: .measurement)
@@ -27,6 +28,7 @@ enum MicProbe {
             log.notice("OLYMPIA rawmic session error \(error.localizedDescription, privacy: .public)")
             return
         }
+        #endif
         let engine = AVAudioEngine()
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
@@ -55,7 +57,9 @@ enum MicProbe {
         try? await Task.sleep(for: .seconds(2))
         engine.stop()
         input.removeTap(onBus: 0)
+        #if os(iOS)
         try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
         let (sum, count, peak) = meter.lock.withLock { (meter.sum, meter.count, meter.peak) }
         let rms = count > 0 ? (sum / Double(count)).squareRoot() : -1
         let line = String(format: "OLYMPIA rawmic samples=%d rms=%.3e peak=%.3e rate=%.0f", count, rms, Double(peak), format.sampleRate)

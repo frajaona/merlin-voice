@@ -596,7 +596,18 @@ Suivi des améliorations progressives. Mis à jour à chaque session de travail.
     feuille avec Construire / Activer / Écarter ; nouveau
     `POST /api/workshop/build`), vue en vrai par Fred le 23/12 ;
     (g) fait le 23/12 : connexion à l'ouverture de l'app (réglage, activé
-    par défaut) ; (e) signature : profil
+    par défaut) ; (h) fait le 25/12 : nouvelle boule (sphère de rubans de
+    lumière, ruban doré pour l'atelier à la place de l'étoile), 60 images/s
+    mesurées sur l'iPad mini ; six boules au choix dans les Réglages
+    (« Boule ») pour comparer : rubans, verre fluide, sphère de points,
+    maillage d'ondes, bulle irisée (ajoutée le 25/12, iPad et Mac), et
+    l'ancienne nuée de points, toutes à 60 images/s sur l'iPad mini ; **reste à voir par Fred** : laquelle garder,
+    lisibilité des états sans le vert / bleu / rouge, taille, boule en
+    vraie conversation (`docs/DECISIONS.md` 2026-12-25) ; (i) fait le
+    25/12 : **app Mac** (cible `OlympiaMac`, mêmes écrans et mêmes boules,
+    menus Boule et Aperçu), construite et regardée par images de sa
+    fenêtre ; **reste à faire** : une vraie session depuis le Mac (micro,
+    réseau local, écho), jamais tentée ; (e) signature : profil
     gratuit = build à réinstaller tous les 7 jours. Voir `ios/README.md` et
     `docs/DECISIONS.md` 2026-12-23. Analyse d'origine du 06/09, toujours
     valable sur les plafonds : gains réels mais

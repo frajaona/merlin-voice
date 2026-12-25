@@ -130,7 +130,8 @@ struct MainScreen: View {
     }
 
     private func orbButton(side: CGFloat) -> some View {
-        Orb(state: model.orb, cue: model.workshop.cue)
+        Orb(state: model.orb, cue: model.workshop.cue, style: model.settings.orbStyle,
+            palette: model.settings.orbPalette, large: model.settings.orbLarge)
             .frame(width: side, height: side)
             .contentShape(Circle())
             .onTapGesture { model.orbTapped() }

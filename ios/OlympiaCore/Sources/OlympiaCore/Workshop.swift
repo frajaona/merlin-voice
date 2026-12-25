@@ -58,9 +58,9 @@ public enum WorkshopStage: Equatable, Sendable {
 /// What the orb shows about the workshop.
 public enum WorkshopCue: Equatable, Sendable {
     case none
-    /// A tool is being built: the star travels.
+    /// A tool is being built: the gold strand sweeps around the orb.
     case building
-    /// A tool waits for approval: the star has found its place.
+    /// A tool waits for approval: the strand has settled into a band.
     case ready
 }
 

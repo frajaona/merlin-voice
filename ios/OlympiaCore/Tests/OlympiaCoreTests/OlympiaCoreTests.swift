@@ -289,6 +289,192 @@ final class GeometryTests: XCTestCase {
     }
 }
 
+final class OrbTests: XCTestCase {
+    /// Runs the orb for a while at sixty frames a second.
+    private func run(_ animator: OrbAnimator, from start: inout Double, seconds: Double,
+                     state: OrbState, level: Double = 0, cue: WorkshopCue = .none) {
+        let frames = Int((seconds * 60).rounded())
+        for _ in 0..<frames {
+            start += 1.0 / 60
+            animator.advance(to: start, state: state, rawLevel: level, cue: cue)
+        }
+    }
+
+    private func assertFinite(_ strip: OrbStrip, _ message: String, file: StaticString = #filePath, line: UInt = #line) {
+        for values in [strip.x, strip.y, strip.z, strip.light, strip.width, strip.nx, strip.ny] {
+            XCTAssertTrue(values.allSatisfy(\.isFinite), message, file: file, line: line)
+        }
+    }
+
+    func testTheShapeIsTheOneOfTheDesignCanvas() {
+        // Values printed by the canvas's own generator (seed 0x4F4C594D).
+        let shape = OrbShape.standard
+        XCTAssertEqual(shape.ribbons.count, 6)
+        XCTAssertEqual(shape.ghosts.count, 3)
+        XCTAssertEqual(shape.embers.count, 60)
+        XCTAssertEqual(shape.ribbons[0].u, 0.1)
+        XCTAssertEqual(shape.ribbons[0].beta0, 5.681403022886234, accuracy: 1e-12)
+        XCTAssertEqual(shape.ribbons[0].v, -0.8975803090957926, accuracy: 1e-12)
+        XCTAssertEqual(shape.ribbons[0].side, -1)
+        XCTAssertEqual(shape.ribbons[5].u, 0.2965667605400086, accuracy: 1e-12)
+        XCTAssertEqual(shape.ribbons[5].wide, 0.07839752440340816, accuracy: 1e-12)
+        XCTAssertEqual(shape.ribbons[5].cph, 2.8906275254162828, accuracy: 1e-12)
+        XCTAssertEqual(shape.ghosts[2].rad, 1.122332861525938, accuracy: 1e-12)
+        XCTAssertEqual(shape.ghosts[2].p1, 6.274119147411927, accuracy: 1e-12)
+        XCTAssertEqual(shape.embers[59].phi, 0.4949934045650142, accuracy: 1e-12)
+        XCTAssertEqual(shape.embers[59].size, 1.0047606705736474, accuracy: 1e-12)
+        XCTAssertEqual(shape.embers[59].warm, 0.5325156215112656, accuracy: 1e-12)
+        XCTAssertNotEqual(OrbShape(seed: 43, ribbonCount: 6).ribbons[1].beta0, shape.ribbons[1].beta0)
+    }
+
+    func testTheLookGlidesToTheNewStateAndNeverJumps() {
+        let animator = OrbAnimator()
+        var now = 100.0
+        animator.advance(to: now, state: .idle, rawLevel: 0, cue: .none)
+        XCTAssertEqual(animator.look, OrbLook.of(.idle), "the first frame starts in the state")
+
+        run(animator, from: &now, seconds: 1.0 / 60, state: .thinking)
+        XCTAssertLessThan(animator.look.spread - OrbLook.of(.thinking).spread, 0.28)
+        XCTAssertGreaterThan(animator.look.spread, 0.35, "one frame later the ribbons have barely moved")
+        run(animator, from: &now, seconds: 3, state: .thinking)
+        XCTAssertEqual(animator.look.spread, OrbLook.of(.thinking).spread, accuracy: 0.001)
+        XCTAssertEqual(animator.look.embers, 1, accuracy: 0.001)
+    }
+
+    func testTheOrbFollowsTheVoiceOnlyWhenListeningOrSpeaking() {
+        let animator = OrbAnimator()
+        var now = 0.0
+        run(animator, from: &now, seconds: 2, state: .listening, level: 0.8)
+        XCTAssertEqual(animator.voiceLevel, 0.8, accuracy: 0.01)
+        XCTAssertGreaterThan(animator.spread, OrbLook.of(.listening).spread + 0.25)
+        XCTAssertGreaterThan(animator.swell, 1.02)
+
+        run(animator, from: &now, seconds: 3, state: .thinking, level: 0.8)
+        XCTAssertEqual(animator.voiceLevel, 0, accuracy: 0.001)
+        XCTAssertEqual(animator.spread, OrbLook.of(.thinking).spread, accuracy: 0.001)
+    }
+
+    func testThePaletteChangesColoursNotMotion() {
+        for state in OrbState.allCases {
+            let sphere = OrbLook.of(state), olympia = OrbLook.of(state, palette: .olympia)
+            XCTAssertEqual(sphere.speed, olympia.speed)
+            XCTAssertEqual(sphere.spread, olympia.spread)
+            XCTAssertEqual(sphere.glow, olympia.glow)
+            XCTAssertNotEqual(sphere, olympia, "\(state)")
+        }
+        // Green listens, red speaks: the app's first colours.
+        XCTAssertEqual(OrbLook.of(.listening, palette: .olympia).ribbonB, OrbColor(0x57ED7D))
+        XCTAssertEqual(OrbLook.of(.speaking, palette: .olympia).ribbonA, OrbColor(0xA5121C))
+
+        let animator = OrbAnimator()
+        var now = 0.0
+        for _ in 0..<180 {
+            now += 1.0 / 60
+            animator.advance(to: now, state: .listening, rawLevel: 0, cue: .none, palette: .olympia)
+        }
+        XCTAssertEqual(animator.look.ribbonB.g, OrbColor(0x57ED7D).g, accuracy: 0.001)
+    }
+
+    func testAStoppedOrbDoesNotTurn() {
+        let animator = OrbAnimator()
+        var now = 0.0
+        run(animator, from: &now, seconds: 3, state: .error)
+        let (spin, flow, breath) = (animator.spin, animator.flow, animator.breath)
+        run(animator, from: &now, seconds: 3, state: .error)
+        XCTAssertEqual(animator.spin, spin, accuracy: 1e-6)
+        XCTAssertEqual(animator.flow, flow, accuracy: 1e-6)
+        XCTAssertEqual(animator.breath, breath, accuracy: 1e-6)
+    }
+
+    func testEveryRibbonStaysOnTheCanvasInEveryState() {
+        let shape = OrbShape.standard
+        var strip = OrbStrip()
+        for state in OrbState.allCases {
+            let animator = OrbAnimator()
+            var now = 0.0
+            for _ in 0..<40 {
+                run(animator, from: &now, seconds: 0.25, state: state, level: 1, cue: .building)
+                for ribbon in shape.ribbons + shape.ghosts {
+                    animator.shape(ribbon, into: &strip)
+                    assertFinite(strip, "\(state)")
+                    for k in 0..<OrbShape.segments {
+                        // The canvas reaches 1.87 sphere radii from the centre.
+                        let reach = (strip.x[k] * strip.x[k] + strip.y[k] * strip.y[k]).squareRoot() + strip.width[k] / 2
+                        XCTAssertLessThan(reach, 1.85, "\(state)")
+                        XCTAssertEqual(strip.nx[k] * strip.nx[k] + strip.ny[k] * strip.ny[k], 1, accuracy: 1e-6)
+                    }
+                }
+                if animator.shapeStrand(into: &strip) != nil { assertFinite(strip, "strand, \(state)") }
+            }
+        }
+    }
+
+    func testTheStrandRisesSettlesAndSinks() throws {
+        let animator = OrbAnimator()
+        var strip = OrbStrip()
+        var now = 0.0
+        run(animator, from: &now, seconds: 2, state: .idle)
+        XCTAssertNil(animator.shapeStrand(into: &strip), "no workshop, no strand")
+
+        // Building: it rises from the pool and sweeps.
+        run(animator, from: &now, seconds: 0.3, state: .idle, cue: .building)
+        let rising = try XCTUnwrap(animator.shapeStrand(into: &strip))
+        XCTAssertLessThan(rising.ease, 0.5)
+        XCTAssertGreaterThan(strip.y.reduce(0, +) / Double(OrbShape.segments), 0.2, "it starts low, in the pool")
+        run(animator, from: &now, seconds: 6, state: .idle, cue: .building)
+        let sweeping = try XCTUnwrap(animator.shapeStrand(into: &strip))
+        XCTAssertEqual(sweeping.ease, 1, accuracy: 0.001)
+        XCTAssertEqual(animator.cueSettle, 0, accuracy: 0.001)
+        XCTAssertEqual(sweeping.readyPulse, 0, accuracy: 0.001)
+        XCTAssertLessThan(strip.light.min() ?? 1, 0.1, "an open arc: most of the ring is dark")
+
+        // Ready: one ring of light, then a full, steady band outside the sphere.
+        run(animator, from: &now, seconds: 1.0 / 60, state: .idle, cue: .ready)
+        XCTAssertGreaterThan(animator.readyPulse, 0.95)
+        run(animator, from: &now, seconds: 8, state: .idle, cue: .ready)
+        let settled = try XCTUnwrap(animator.shapeStrand(into: &strip))
+        XCTAssertEqual(animator.cueSettle, 1, accuracy: 0.001)
+        XCTAssertLessThan(settled.readyPulse, 0.001, "the ring of light does not come back")
+        XCTAssertGreaterThan(strip.light.min() ?? 0, 0.4, "a full band")
+        XCTAssertGreaterThan(settled.radius, 1.15)
+
+        // Gone: it sinks back, and the pool flares once.
+        run(animator, from: &now, seconds: 1.5, state: .idle)
+        XCTAssertTrue(animator.cueLeaving)
+        run(animator, from: &now, seconds: 1, state: .idle)
+        XCTAssertGreaterThan(animator.poolFlash, 0.05)
+        run(animator, from: &now, seconds: 6, state: .idle)
+        XCTAssertNil(animator.shapeStrand(into: &strip))
+        XCTAssertLessThan(animator.poolFlash, 0.001)
+    }
+
+    func testAStrandAlreadyReadyAtLaunchDoesNotFlash() {
+        let animator = OrbAnimator()
+        var now = 0.0
+        run(animator, from: &now, seconds: 1, state: .idle, cue: .ready)
+        XCTAssertEqual(animator.readyPulse, 0)
+    }
+
+    func testTheStrandStaysVisibleWhenTheRibbonsPullTight() throws {
+        // Thinking packs the ribbons into one bright band: the strand must
+        // leave that band and be drawn over the glow (Fred, 2026-12-24).
+        var strip = OrbStrip()
+        var now = 0.0
+        let idle = OrbAnimator()
+        run(idle, from: &now, seconds: 8, state: .idle, cue: .building)
+        let calm = try XCTUnwrap(idle.shapeStrand(into: &strip))
+        let calmDepth = strip.z.map(abs).max() ?? 0
+
+        now = 0
+        let thinking = OrbAnimator()
+        run(thinking, from: &now, seconds: 8, state: .thinking, cue: .building)
+        let tight = try XCTUnwrap(thinking.shapeStrand(into: &strip))
+        XCTAssertGreaterThan(tight.crisp, calm.crisp + 0.3)
+        XCTAssertGreaterThan(tight.bright, calm.bright * 1.2)
+        XCTAssertGreaterThan(strip.z.map(abs).max() ?? 0, calmDepth, "it swings more steeply through the sphere")
+    }
+}
+
 final class ServerAddressTests: XCTestCase {
     func testBareHostGetsHTTPSAndTheBotPort() {
         XCTAssertEqual(ServerAddress.normalize("192.168.1.20")?.absoluteString, "https://192.168.1.20:7860")

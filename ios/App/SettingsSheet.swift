@@ -11,12 +11,9 @@ struct SettingsSheet: View {
             Form {
                 Section {
                     TextField("192.168.1.20 ou thor.local", text: $settings.server)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
+                        .verbatimEntry(address: true)
                     SecureField("Token", text: $settings.token)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                        .verbatimEntry()
                 } header: {
                     Text("Serveur")
                 } footer: {
@@ -47,8 +44,7 @@ struct SettingsSheet: View {
                     }
                     Toggle("Réponses écrites dites à voix haute", isOn: $settings.speakReplies)
                     TextField("Prénom enregistré (facultatif)", text: $settings.speaker)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                        .verbatimEntry()
                 } header: {
                     Text("Dialogue")
                 } footer: {
@@ -63,11 +59,32 @@ struct SettingsSheet: View {
                 }
 
                 Section {
+                    Picker("Animation", selection: $settings.orbStyle) {
+                        ForEach(OrbStyle.allCases) { style in
+                            Text(style.title).tag(style)
+                        }
+                    }
+                    if settings.orbStyle.hasPalettes {
+                        Picker("Couleurs", selection: $settings.orbPalette) {
+                            Text("Sphère").tag(OrbPalette.sphere)
+                            Text("Olympia").tag(OrbPalette.olympia)
+                        }
+                    }
+                    if settings.orbStyle == .ribbons {
+                        Toggle("Grande sphère", isOn: $settings.orbLarge)
+                    }
+                } header: {
+                    Text("Boule")
+                } footer: {
+                    Text("Pour comparer les animations, toutes tirées de la planche de dessin. Rubans de lumière, Verre fluide, Sphère de points, Maillage d'ondes, Bulle irisée ; Nuée de points est la première boule, avec son étoile. Couleurs Olympia (rubans et bulle) : vert à l'écoute, bleu à la recherche, rouge à la parole.")
+                }
+
+                Section {
                     LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—")
                 }
             }
             .navigationTitle("Réglages")
-            .navigationBarTitleDisplayMode(.inline)
+            .sheetChrome()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Terminé") { dismiss() }

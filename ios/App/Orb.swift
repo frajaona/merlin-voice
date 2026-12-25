@@ -1,181 +1,374 @@
 import OlympiaCore
+import os
+import QuartzCore
 import SwiftUI
 
-// The orb: a turning cloud of linked points, three dashed rings and a glow,
-// drawn frame by frame in a Canvas — no image, no asset. Design and values
-// from Toké's Atlas Studio write-up (2026-12-23), §3; the privacy look and
-// the workshop star are Olympia's own.
+// The orb: a sphere of ribbons of light around a pool of blue, drawn frame by
+// frame in a Canvas — no image, no asset. Design: the "Sphere study" canvas of
+// 2026-12-24 (ribbon artboard, Sphere palette); the shape and the motion are
+// in OlympiaCore (`OrbRibbons.swift`), this file only paints. The privacy look
+// and the gold workshop strand are Olympia's own.
 
-/// A colour as plain numbers, so two looks can be blended per frame.
-struct RGB: Equatable {
-    var r, g, b: Double
+/// The rest of the interface names its colours this way.
+typealias RGB = OrbColor
 
-    init(_ hex: UInt32) {
-        r = Double((hex >> 16) & 0xFF) / 255
-        g = Double((hex >> 8) & 0xFF) / 255
-        b = Double(hex & 0xFF) / 255
-    }
+extension OrbLook {
+    // Interface accents (thread markers, captions, buttons). The orb itself
+    // no longer uses them: green says "you can speak", blue "I am working".
+    static let green = OrbColor(0x57ED7D)
+    static let blue = OrbColor(0x05AEFF)
+}
 
-    init(r: Double, g: Double, b: Double) {
-        self.r = r
-        self.g = g
-        self.b = b
-    }
-
-    func mixed(with other: RGB, _ t: Double) -> RGB {
-        RGB(r: r + (other.r - r) * t, g: g + (other.g - g) * t, b: b + (other.b - b) * t)
-    }
-
+extension OrbColor {
     func color(_ opacity: Double = 1) -> Color {
         Color(.sRGB, red: r, green: g, blue: b, opacity: min(1, max(0, opacity)))
     }
-}
 
-/// Everything about the orb that depends on the state.
-struct OrbLook: Equatable {
-    var dots: RGB
-    var links: RGB
-    var rings: RGB
-    /// Rotation speed factor (cloud, rings, signals).
-    var speed: Double
-    /// Overall brightness, 1 except offline.
-    var glow: Double
-
-    static let green = RGB(0x57ED7D)
-    static let blue = RGB(0x05AEFF)
-    static let slate = RGB(0x363A42)
-    static let steel = RGB(0x6E809C)
-
-    static func of(_ state: OrbState) -> OrbLook {
-        switch state {
-        case .offline:
-            return OrbLook(dots: slate, links: slate, rings: steel, speed: 0, glow: 0.7)
-        case .opening:
-            return OrbLook(dots: steel, links: steel, rings: steel, speed: 2, glow: 1)
-        case .idle:
-            return OrbLook(dots: slate, links: slate, rings: steel, speed: 0.3, glow: 1)
-        case .listening:
-            return OrbLook(dots: green, links: green, rings: green, speed: 1, glow: 1)
-        case .thinking:
-            // Green always says "you can speak", blue says "I am working".
-            return OrbLook(dots: green, links: blue, rings: blue, speed: 3, glow: 1)
-        case .speaking:
-            return OrbLook(dots: RGB(0xA5121C), links: RGB(0xA5121C), rings: RGB(0xD6CEC8), speed: 1, glow: 1)
-        case .privacy:
-            return OrbLook(dots: slate, links: slate, rings: RGB(0x8E6BBF), speed: 0.12, glow: 0.85)
-        case .error:
-            return OrbLook(dots: RGB(0xE0584D), links: RGB(0xE0584D), rings: RGB(0xE0584D), speed: 0, glow: 1)
+    /// A colour for additive drawing. Light that adds up can exceed what one
+    /// fill can carry: past full opacity, the colour itself gets brighter.
+    func light(_ amount: Double) -> Color {
+        if amount <= 1 {
+            return Color(.sRGB, red: r, green: g, blue: b, opacity: max(0, amount))
         }
-    }
-
-    func eased(toward target: OrbLook, _ t: Double) -> OrbLook {
-        OrbLook(
-            dots: dots.mixed(with: target.dots, t),
-            links: links.mixed(with: target.links, t),
-            rings: rings.mixed(with: target.rings, t),
-            speed: speed + (target.speed - speed) * t,
-            glow: glow + (target.glow - glow) * t)
+        return Color(.sRGB, red: min(1, r * amount), green: min(1, g * amount), blue: min(1, b * amount), opacity: 1)
     }
 }
 
-/// Per-orb animation memory. Nothing ever jumps: colours and speed glide to
-/// the new state in about half a second, and every rotation is an integral
-/// of the eased speed, so a speed change bends the motion instead of
-/// teleporting it.
-final class OrbAnimator {
-    private var last: TimeInterval?
-    private(set) var look = OrbLook.of(.offline)
-    private(set) var time = 0.0
-    private(set) var spin = 0.0
-    private(set) var ringTurn = 0.0
-    private(set) var travel = 0.0
-    private(set) var breath = 0.0
-    private(set) var level = 0.0
+/// Paints one orb. Keeps the animation memory and the buffers between frames.
+final class OrbPainter {
+    let animator = OrbAnimator()
+    private let shape = OrbShape.standard
+    private var strip = OrbStrip()
+    private var strandStrip = OrbStrip()
+    private var points = OrbPoints()
+    private var glow: [GlowPatch] = []
 
-    // The workshop star (Olympia's own addition to the orb).
-    /// 0 absent … 1 on its orbit.
-    private(set) var starPresence = 0.0
-    /// Fading out, as opposed to arriving.
-    private(set) var starLeaving = false
-    /// 0 travelling … 1 parked.
-    private(set) var starSettle = 0.0
-    private(set) var starAngle = OrbAnimator.starPark
+    /// The design draws the picture, then lays three blurred copies of it
+    /// back over itself. Here the finest copy is folded into the sharp
+    /// drawing and the two wider ones are drawn as blurred layers of a
+    /// simpler shape, so the ribbons are only drawn in full once.
+    private static let sharpGain = 1.3
+    private static let smoothGain = 2.0
+    private static let glowLayers: [(radius: Double, weight: Double)] = [(0.012, 0.36), (0.03, 0.36)]
 
-    /// Where the star waits once a tool is ready: upper right.
-    static let starPark = -Double.pi / 4
-    /// One unhurried turn of the outer orbit in twenty-six seconds.
-    private static let starCruise = 2 * Double.pi / 26
+    private static let gold = OrbColor(0xFFD479)
+    private static let amber = OrbColor(0xFFB040)
 
-    func advance(to now: TimeInterval, target: OrbLook, rawLevel: Double, speaking: Bool, cue: WorkshopCue) {
-        let dt = min(0.1, max(0, now - (last ?? now)))
-        if last == nil { look = target }
-        last = now
-
-        look = look.eased(toward: target, 1 - exp(-dt / 0.16))
-        time += dt
-        spin += dt * 0.22 * look.speed
-        ringTurn += dt * look.speed
-        travel += dt * (0.25 + 0.75 * min(look.speed, 3))
-        // The breath: 3.6 s at rest, 1.1 s while the voice speaks.
-        breath += dt * 2 * .pi / (speaking ? 1.1 : 3.6)
-        // Fast attack, slow release.
-        let wanted = min(1, max(0, rawLevel))
-        level += (wanted - level) * (1 - exp(-dt / (wanted > level ? 0.035 : 0.28)))
-        advanceStar(dt, cue)
+    /// A piece of ribbon for the glow layers.
+    private struct GlowPatch {
+        var path: Path
+        var color: OrbColor
+        var amount: Double
     }
 
-    /// Building: the star is captured from outside, then circles the outer
-    /// orbit. Ready: it slows down and stops at its place. Gone: it falls
-    /// into the orb.
-    private func advanceStar(_ dt: Double, _ cue: WorkshopCue) {
-        let wanted = cue == .none ? 0.0 : 1.0
-        if wanted > starPresence {
-            // A new star arrives with a third of a turn still ahead of it.
-            if starPresence == 0 { starAngle = Self.starPark - 2.1 }
-            starLeaving = false
-        } else if wanted < starPresence {
-            starLeaving = true
-        }
-        starPresence += (wanted - starPresence) * (1 - exp(-dt / 0.7))
-        if abs(wanted - starPresence) < 0.002 { starPresence = wanted }
-        starSettle += ((cue == .ready ? 1 : 0) - starSettle) * (1 - exp(-dt / 0.8))
+    /// A strip in canvas points.
+    private struct OrbPoints {
+        var x = [Double](repeating: 0, count: OrbShape.segments)
+        var y = [Double](repeating: 0, count: OrbShape.segments)
+        var w = [Double](repeating: 0, count: OrbShape.segments)
 
-        var speed = Self.starCruise
-        if cue == .ready {
-            var ahead = (Self.starPark - starAngle).truncatingRemainder(dividingBy: 2 * .pi)
-            if ahead < 0 { ahead += 2 * .pi }
-            // Already there: rounding must not send it round again.
-            if ahead > 2 * .pi - 0.05 { ahead = 0 }
-            speed = min(speed, ahead * 1.3)
+        mutating func place(_ strip: OrbStrip, center: CGPoint, radius: Double) {
+            for k in 0..<OrbShape.segments {
+                x[k] = center.x + strip.x[k] * radius
+                y[k] = center.y + strip.y[k] * radius
+                w[k] = strip.width[k] * radius
+            }
         }
-        starAngle += dt * speed
     }
+
+    /// The piece of ribbon between two points, from `lo` to `hi` across its
+    /// width (-0.5 … 0.5, the hot edge on the positive side).
+    private func quad(_ strip: OrbStrip, _ k: Int, _ q: Int, _ lo: Double, _ hi: Double) -> Path {
+        let (ax, ay) = (strip.nx[k] * points.w[k], strip.ny[k] * points.w[k])
+        let (bx, by) = (strip.nx[q] * points.w[q], strip.ny[q] * points.w[q])
+        var path = Path()
+        path.move(to: CGPoint(x: points.x[k] + ax * lo, y: points.y[k] + ay * lo))
+        path.addLine(to: CGPoint(x: points.x[k] + ax * hi, y: points.y[k] + ay * hi))
+        path.addLine(to: CGPoint(x: points.x[q] + bx * hi, y: points.y[q] + by * hi))
+        path.addLine(to: CGPoint(x: points.x[q] + bx * lo, y: points.y[q] + by * lo))
+        path.closeSubpath()
+        return path
+    }
+
+    private func edge(_ strip: OrbStrip, _ k: Int, _ q: Int, _ at: Double) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: points.x[k] + strip.nx[k] * points.w[k] * at,
+                              y: points.y[k] + strip.ny[k] * points.w[k] * at))
+        path.addLine(to: CGPoint(x: points.x[q] + strip.nx[q] * points.w[q] * at,
+                                 y: points.y[q] + strip.ny[q] * points.w[q] * at))
+        return path
+    }
+
+    private static func near(_ strip: OrbStrip, _ k: Int, _ q: Int) -> Double {
+        0.5 + 0.5 * max(-1, min(1, (strip.z[k] + strip.z[q]) * 1.5))
+    }
+
+    func draw(_ context: inout GraphicsContext, _ size: CGSize, large: Bool) {
+        let side = Double(min(size.width, size.height)) / (1 + 2 * Orb.overflow)
+        guard side > 8 else { return }
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        let whole = Path(CGRect(origin: .zero, size: size))
+        let look = animator.look
+        let glowLevel = animator.glow
+        let spread = animator.spread
+        // A small orb keeps its proportions instead of saturating.
+        // The sphere's radius as a share of the frame: 0.33 leaves room for
+        // the glow inside the frame, 0.40 puts the settled strand on its edge.
+        let share = large ? 0.40 : 0.33
+        let scale = side / 680 * share / 0.33
+        let radius = side * share * animator.swell
+        let n = OrbShape.segments
+        let tau = 2 * Double.pi
+
+        // Light adds up, as it does in the design.
+        context.blendMode = .plusLighter
+
+        // Light pooled inside the sphere, hugging the lower rim.
+        let lip = look.pool.mixed(with: .white, 0.42)
+        let pool = min(1.2, glowLevel * glowLevel * 0.85 + 0.7 * animator.poolFlash) * Self.smoothGain
+        context.drawLayer { layer in
+            layer.clipToLayer { mask in
+                mask.fill(whole, with: .radialGradient(
+                    Gradient(colors: [.white, .white.opacity(0)]),
+                    center: center, startRadius: radius * 0.8, endRadius: radius * 0.99))
+            }
+            let low = CGPoint(x: center.x, y: center.y + radius)
+            layer.fill(whole, with: .radialGradient(
+                Gradient(stops: [
+                    .init(color: lip.light(0.9 * pool), location: 0),
+                    .init(color: look.pool.light(0.85 * pool), location: 0.16),
+                    .init(color: look.pool.light(0.3 * pool), location: 0.5),
+                    .init(color: look.pool.light(0.07 * pool), location: 0.8),
+                    .init(color: look.pool.light(0), location: 1),
+                ]),
+                center: low, startRadius: 0, endRadius: radius * 1.35))
+        }
+
+        // Ambient light under and around the silhouette.
+        let under = CGPoint(x: center.x, y: center.y + 0.75 * radius)
+        context.fill(whole, with: .radialGradient(
+            Gradient(colors: [look.pool.light(0.2 * glowLevel * Self.smoothGain), look.pool.light(0)]),
+            center: under, startRadius: 0, endRadius: radius * 0.85))
+        context.fill(whole, with: .radialGradient(
+            Gradient(stops: [
+                .init(color: look.ribbonA.light(0), location: 0),
+                .init(color: look.ribbonA.light(0.1 * glowLevel * Self.smoothGain), location: 0.25),
+                .init(color: look.ribbonA.light(0), location: 1),
+            ]),
+            center: center, startRadius: radius * 0.8, endRadius: radius * 1.5))
+
+        // The ribbons: wide, soft bands of light on tilted rings. Each swells
+        // into a bright head and thins into a tail, with a hot line on one edge.
+        glow.removeAll(keepingCapacity: true)
+        let ghostAmount = min(1, max(0, (spread - 0.2) / 0.3))
+        for ribbon in shape.ribbons + shape.ghosts {
+            if ribbon.ghost, ghostAmount < 0.02 { continue }
+            animator.shape(ribbon, into: &strip)
+            points.place(strip, center: center, radius: radius)
+            // Ghosts are faint and wide: half the pieces are enough.
+            let step = ribbon.ghost ? 2 : 1
+            for k in stride(from: 0, to: n, by: step) {
+                let q = (k + step) % n
+                let light = (strip.light[k] + strip.light[q]) / 2
+                let b = light * (0.7 + 0.3 * Self.near(strip, k, q)) * glowLevel
+                let m = 0.5 + 0.5 * sin((Double(k) + 0.5) / Double(n) * tau + ribbon.cph + animator.flow * 0.2)
+                let body = look.ribbonA.mixed(with: look.ribbonB, max(0, min(1, 0.5 + (m - 0.5) * 0.7 + ribbon.tone)))
+                if ribbon.ghost {
+                    let color = ribbon.warm ? body.mixed(with: look.highlight, 0.6) : body
+                    let amount = 0.06 * b * ghostAmount
+                    context.fill(quad(strip, k, q, -0.5, 0.5), with: .color(color.light(amount * Self.sharpGain)))
+                    if k.isMultiple(of: 4) {
+                        glow.append(GlowPatch(path: quad(strip, k, (k + 4) % n, -0.5, 0.5), color: color, amount: amount))
+                    }
+                    continue
+                }
+                let warmth = ribbon.warm ? 0.55 : 0.2
+                context.fill(quad(strip, k, q, -0.5, 0.5), with: .color(body.light(0.17 * b * Self.sharpGain)))
+                context.fill(quad(strip, k, q, -0.08, 0.46),
+                             with: .color(body.mixed(with: look.highlight, warmth).light(0.2 * b * Self.sharpGain)))
+                context.fill(quad(strip, k, q, 0.2, 0.42),
+                             with: .color(body.mixed(with: look.highlight, ribbon.warm ? 0.7 : 0.4)
+                                 .mixed(with: .white, 0.15 * light).light(0.32 * b * light * Self.sharpGain)))
+                let line = ribbon.warm ? look.highlight : body.mixed(with: .white, 0.4)
+                context.stroke(edge(strip, k, q, 0.47),
+                               with: .color(line.light((ribbon.warm ? 0.8 : 0.35) * b * Self.sharpGain)),
+                               lineWidth: max(1.1 * scale, (ribbon.warm ? 0.04 : 0.025) * (points.w[k] + points.w[q])))
+                if k.isMultiple(of: 4) {
+                    // About the light the four pieces above carry, spread over the width.
+                    glow.append(GlowPatch(
+                        path: quad(strip, k, (k + 4) % n, -0.5, 0.5),
+                        color: body.mixed(with: look.highlight, ribbon.warm ? 0.4 : 0.15),
+                        amount: b * ((ribbon.warm ? 0.34 : 0.3) + 0.07 * light)))
+                }
+            }
+        }
+
+        // The workshop strand: one more ribbon, in gold, drawn the way the
+        // others are. Building, it rises from the pool and sweeps a tilted
+        // orbit as an open arc with a bright head. Ready, it settles into a
+        // band just outside the sphere, and a soft ring of light spreads out
+        // once to mark the moment.
+        let strand = animator.shapeStrand(into: &strandStrip)
+        if let strand {
+            points.place(strandStrip, center: center, radius: radius)
+            let band = Self.amber.mixed(with: Self.gold, 0.6)
+            for k in 0..<n {
+                let q = (k + 1) % n
+                let light = (strandStrip.light[k] + strandStrip.light[q]) / 2
+                let b = light * (0.7 + 0.3 * Self.near(strandStrip, k, q)) * strand.bright
+                if b < 0.004 { continue }
+                context.fill(quad(strandStrip, k, q, -0.5, 0.5), with: .color(Self.amber.light(0.2 * b * Self.sharpGain)))
+                context.fill(quad(strandStrip, k, q, -0.08, 0.46), with: .color(band.light(0.24 * b * Self.sharpGain)))
+                context.fill(quad(strandStrip, k, q, 0.2, 0.42),
+                             with: .color(Self.gold.mixed(with: .white, 0.25 * light).light(0.36 * b * light * Self.sharpGain)))
+                context.stroke(edge(strandStrip, k, q, 0.47), with: .color(Self.gold.light(0.6 * b * Self.sharpGain)),
+                               lineWidth: max(1.1 * scale, 0.04 * (points.w[k] + points.w[q])))
+                if k.isMultiple(of: 4) {
+                    glow.append(GlowPatch(path: quad(strandStrip, k, (k + 4) % n, -0.5, 0.5),
+                                          color: band, amount: b * (0.38 + 0.08 * light)))
+                }
+            }
+            if strand.readyPulse > 0.02 {
+                // One soft ring, widening as it fades: no hard edge.
+                let out = 1 - strand.readyPulse
+                let ringRadius = radius * strand.radius * (1 + 0.32 * out)
+                let half = radius * (0.1 + 0.22 * out) / 2
+                let amount = strand.readyPulse * strand.ease * Self.smoothGain
+                context.fill(whole, with: .radialGradient(
+                    Gradient(stops: [
+                        .init(color: Self.amber.light(0), location: 0),
+                        .init(color: Self.amber.light(0.07 * amount), location: 0.25),
+                        .init(color: Self.amber.light(0.22 * amount), location: 0.5),
+                        .init(color: Self.amber.light(0.07 * amount), location: 0.75),
+                        .init(color: Self.amber.light(0), location: 1),
+                    ]),
+                    center: center, startRadius: ringRadius - half, endRadius: ringRadius + half))
+            }
+        }
+
+        // The glow: the same ribbons, simpler and blurred, laid over the picture.
+        for (blur, weight) in Self.glowLayers {
+            context.drawLayer { layer in
+                layer.addFilter(.blur(radius: radius * blur))
+                for patch in glow {
+                    layer.fill(patch.path, with: .color(patch.color.light(patch.amount * weight)))
+                }
+            }
+        }
+
+        // From here on, things are drawn over the light instead of added to
+        // it, so they stay gold instead of washing out against the blue.
+        context.blendMode = .normal
+
+        // Embers drifting up inside, while it works.
+        if look.embers > 0.02 {
+            let swirl = 0.4 + 0.6 * min(look.speed, 2.5)
+            for ember in shape.embers {
+                let fall = (0.6 - ember.y + animator.time * ember.rise).truncatingRemainder(dividingBy: 0.8)
+                let y = 0.6 - (fall < 0 ? fall + 0.8 : fall)
+                let fade = sin(.pi * (y + 0.2) / 0.8)
+                let reach = ember.r * max(0, 1 - y * y).squareRoot() * 0.9
+                let phi = ember.phi + animator.time * ember.w * swirl
+                let z = reach * sin(phi)
+                let near = 0.5 + 0.5 * z
+                let twinkle = 0.55 + 0.45 * sin(animator.time * ember.f + ember.p)
+                let alpha = min(1, look.embers) * fade * twinkle * (0.35 + 0.65 * near)
+                if alpha < 0.01 { continue }
+                let x = center.x + reach * cos(phi) * radius * (1 + 0.1 * z)
+                let top = center.y + y * radius * (1 + 0.1 * z)
+                let r = ember.size * scale * 1.25 * (0.7 + 0.6 * near)
+                let color = OrbColor(r: 1, g: (120 + 100 * ember.warm) / 255, b: (50 + 80 * ember.warm) / 255)
+                context.fill(Path(ellipseIn: CGRect(x: x - r * 2.1, y: top - r * 2.1, width: r * 4.2, height: r * 4.2)),
+                             with: .color(color.light(0.1 * alpha)))
+                context.fill(Path(ellipseIn: CGRect(x: x - r, y: top - r, width: r * 2, height: r * 2)),
+                             with: .color(color.light(0.95 * alpha)))
+            }
+        }
+
+        // The strand's gold filament, so it stays gold where it crosses the
+        // bright ribbons.
+        if let strand, strand.bright > 0.01 {
+            points.place(strandStrip, center: center, radius: radius)
+            for k in 0..<n {
+                let q = (k + 1) % n
+                let light = (strandStrip.light[k] + strandStrip.light[q]) / 2
+                let alpha = strand.crisp * light * light * (0.6 + 0.4 * Self.near(strandStrip, k, q)) * min(1.2, strand.bright)
+                if alpha < 0.01 { continue }
+                context.fill(quad(strandStrip, k, q, 0.17, 0.44),
+                             with: .color(Self.amber.mixed(with: Self.gold, light).light(min(0.85, alpha))))
+            }
+        }
+    }
+}
+
+/// The animations the orb can wear, to compare them on the device.
+enum OrbStyle: String, CaseIterable, Identifiable {
+    /// A sphere of ribbons of light, with a gold strand for the workshop.
+    case ribbons
+    /// A ball of frosted glass with colour folding inside, a gold band in
+    /// orbit for the workshop.
+    case fluid
+    /// A sphere drawn in dots inside an iridescent rim.
+    case dots
+    /// A dome of lines and dots that ripples.
+    case mesh
+    /// A soft iridescent bubble with a bright core, sparks while thinking
+    /// and speaking, a gold band in orbit for the workshop.
+    case bubble
+    /// The first orb: a cloud of linked points, with a star for the workshop.
+    case atlas
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .ribbons: return "Rubans de lumière"
+        case .fluid: return "Verre fluide"
+        case .dots: return "Sphère de points"
+        case .mesh: return "Maillage d'ondes"
+        case .bubble: return "Bulle irisée"
+        case .atlas: return "Nuée de points"
+        }
+    }
+
+    /// Drawn by a Metal shader (OrbShaderView.swift), not on a canvas.
+    var isShader: Bool { self == .fluid || self == .bubble }
+
+    /// Has the Olympia colours as well as its own.
+    var hasPalettes: Bool { self == .ribbons || self == .bubble }
 }
 
 struct Orb: View {
     var state: OrbState
-    /// What the workshop is doing, shown as a star on the outer orbit.
+    /// What the workshop is doing: a gold strand around the ribbons, a star
+    /// around the cloud of points.
     var cue: WorkshopCue = .none
+    var style = OrbStyle.ribbons
+    /// Ribbons and bubble only.
+    var palette = OrbPalette.sphere
+    /// Ribbons only: the sphere fills the frame the way the first orb's rings do.
+    var large = false
 
-    @State private var animator = OrbAnimator()
-    private let geometry = OrbGeometry.standard
+    @State private var ribbons = OrbPainter()
+    @State private var dots = DotsPainter()
+    @State private var mesh = MeshPainter()
+    @State private var atlas = AtlasPainter()
 
-    /// The canvas is larger than the orb by this share of its side on each
-    /// edge, so the star can arrive from beyond the outer ring.
-    private static let overflow = 0.12
+    /// The canvas is larger than the orb's frame by this share of its side
+    /// on each edge, so the glow, the strand's ring of light and the
+    /// arriving star are not cut.
+    static let overflow = 0.2
 
     var body: some View {
         GeometryReader { proxy in
-            TimelineView(.animation) { timeline in
-                Canvas(rendersAsynchronously: false) { context, size in
-                    let now = timeline.date.timeIntervalSinceReferenceDate
-                    animator.advance(
-                        to: now,
-                        target: .of(state),
-                        rawLevel: SoundLevel.shared.level(for: state, at: now),
-                        speaking: state == .speaking,
-                        cue: cue)
-                    draw(&context, size)
+            Group {
+                if style.isShader {
+                    // A shader, not a drawing: its own view, one per shader.
+                    ShaderOrbView(style: style, state: state, cue: cue, palette: palette)
+                        .id(style)
+                        .allowsHitTesting(false)
+                } else {
+                    drawing
                 }
             }
             .padding(-min(proxy.size.width, proxy.size.height) * Self.overflow)
@@ -187,6 +380,38 @@ struct Orb: View {
         .accessibilityAddTraits(.isButton)
     }
 
+    private var drawing: some View {
+        TimelineView(.animation) { timeline in
+            Canvas(rendersAsynchronously: false) { context, size in
+                let now = timeline.date.timeIntervalSinceReferenceDate
+                let level = SoundLevel.shared.level(for: state, at: now)
+                #if DEBUG
+                let started = CACurrentMediaTime()
+                #endif
+                switch style {
+                case .ribbons:
+                    ribbons.animator.advance(to: now, state: state, rawLevel: level, cue: cue, palette: palette)
+                    ribbons.draw(&context, size, large: large)
+                case .fluid, .bubble:
+                    break  // Drawn by ShaderOrbView, not here.
+                case .dots:
+                    dots.advance(to: now, state: state, rawLevel: level, cue: cue)
+                    dots.draw(&context, size)
+                case .mesh:
+                    mesh.advance(to: now, state: state, rawLevel: level, cue: cue)
+                    mesh.draw(&context, size)
+                case .atlas:
+                    atlas.animator.advance(to: now, target: .of(state), rawLevel: level,
+                                           speaking: state == .speaking, cue: cue)
+                    atlas.draw(&context, size)
+                }
+                #if DEBUG
+                FrameMeter.shared.frame(at: now, drawing: CACurrentMediaTime() - started)
+                #endif
+            }
+        }
+    }
+
     private var cueDescription: String {
         switch cue {
         case .none: return ""
@@ -194,182 +419,60 @@ struct Orb: View {
         case .ready: return "un outil attend ton feu vert"
         }
     }
+}
 
-    private struct Ring {
-        var radius, width, dash, gap, opacity, speed: Double
-        var round: Bool
+#if DEBUG
+/// `OLYMPIA_TEST_FPS=1` writes the orb's frame rate to the device log once a
+/// second (lines `OLYMPIA orb …`): frames drawn, the time spent building one
+/// frame, and the longest wait between two frames. For the orbs drawn by a
+/// shader, `draw` is mostly the wait for the next image, and `gpu` is the
+/// time the graphics chip spent on one frame.
+final class FrameMeter {
+    static let shared = FrameMeter()
+
+    private let enabled = ProcessInfo.processInfo.environment["OLYMPIA_TEST_FPS"] == "1"
+    private let log = Logger(subsystem: "com.merlin.olympia", category: "test")
+    private var windowStart = 0.0
+    private var last = 0.0
+    private var frames = 0
+    private var drawing = 0.0
+    private var worstDrawing = 0.0
+    private var worstGap = 0.0
+    private var gpuTime = 0.0
+    private var gpuFrames = 0
+
+    /// The graphics chip's time for one frame of a shader orb.
+    func gpu(_ seconds: Double) {
+        guard enabled else { return }
+        gpuTime += seconds
+        gpuFrames += 1
     }
 
-    private static let rings = [
-        Ring(radius: 0.490, width: 1.3, dash: 7, gap: 9, opacity: 0.38, speed: 6, round: false),
-        Ring(radius: 0.435, width: 1.9, dash: 10, gap: 8, opacity: 0.60, speed: -9.5, round: false),
-        Ring(radius: 0.380, width: 2.6, dash: 0.1, gap: 7, opacity: 0.90, speed: 16.4, round: true),
-    ]
-
-    private func draw(_ context: inout GraphicsContext, _ size: CGSize) {
-        let side = Double(min(size.width, size.height)) / (1 + 2 * Self.overflow)
-        guard side > 8 else { return }
-        let center = CGPoint(x: size.width / 2, y: size.height / 2)
-        let look = animator.look
-        let level = animator.level
-        // A small orb keeps its proportions instead of saturating.
-        let scale = max(0.35, side / 290)
-
-        // Glow behind the cloud, in the core colour.
-        let glowRadius = side * 0.47
-        context.fill(
-            Path(ellipseIn: CGRect(x: center.x - glowRadius, y: center.y - glowRadius,
-                                   width: glowRadius * 2, height: glowRadius * 2)),
-            with: .radialGradient(
-                Gradient(stops: [
-                    .init(color: look.dots.color((0.20 + 0.30 * level) * look.glow), location: 0),
-                    .init(color: look.dots.color(0.07 * look.glow), location: 0.55),
-                    .init(color: look.dots.color(0), location: 1),
-                ]),
-                center: center, startRadius: 0, endRadius: glowRadius))
-
-        // The cloud.
-        let radius = side * 0.30 * (1 + 0.028 * sin(animator.breath)) * (1 + 0.12 * level)
-        let tilt = 0.38 + 0.12 * sin(animator.time * 0.23)
-        let (sinSpin, cosSpin) = (sin(animator.spin), cos(animator.spin))
-        let (sinTilt, cosTilt) = (sin(tilt), cos(tilt))
-
-        var screen = [CGPoint](repeating: .zero, count: geometry.points.count)
-        var depth = [Double](repeating: 0, count: geometry.points.count)
-        for (index, point) in geometry.points.enumerated() {
-            // Each point leaves the centre at its own rhythm with the sound,
-            // up to 13 % of the radius at the loudest.
-            let push = 1 + 0.13 * level * (0.5 + 0.5 * sin(animator.time * point.rate + point.phase))
-            let x = (point.x * cosSpin + point.z * sinSpin) * push
-            let zSpin = (-point.x * sinSpin + point.z * cosSpin) * push
-            let y = point.y * push * cosTilt - zSpin * sinTilt
-            let z = point.y * push * sinTilt + zSpin * cosTilt
-            let perspective = 1 + z * 0.22
-            screen[index] = CGPoint(x: center.x + x * radius * perspective,
-                                    y: center.y + y * radius * perspective)
-            depth[index] = min(1, max(0, (z + 1) / 2))
-        }
-
-        for link in geometry.links {
-            let near = (depth[link.a] + depth[link.b]) / 2
-            var path = Path()
-            path.move(to: screen[link.a])
-            path.addLine(to: screen[link.b])
-            context.stroke(path, with: .color(look.links.color((0.08 + 0.34 * near) * look.glow)),
-                           lineWidth: 0.7 * scale)
-        }
-
-        for (index, point) in geometry.points.enumerated() {
-            let near = depth[index]
-            let dot = (0.9 + 1.2 * near) * point.size * scale
-            context.fill(
-                Path(ellipseIn: CGRect(x: screen[index].x - dot, y: screen[index].y - dot,
-                                       width: dot * 2, height: dot * 2)),
-                with: .color(look.dots.color((0.28 + 0.72 * near) * look.glow)))
-        }
-
-        // Signals: small lights running along some links. None when stopped.
-        let signalStrength = min(1, look.speed * 2)
-        if signalStrength > 0.02 {
-            let bright = look.links.mixed(with: RGB(0xFFFFFF), 0.55)
-            for signal in geometry.signals {
-                let link = geometry.links[signal.link]
-                let t = (animator.travel * signal.rate + signal.phase).truncatingRemainder(dividingBy: 1)
-                let a = screen[link.a], b = screen[link.b]
-                let position = CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
-                let near = depth[link.a] + (depth[link.b] - depth[link.a]) * t
-                // Fade in and out at the ends so a light never pops.
-                let fade = sin(t * .pi) * (0.35 + 0.65 * near) * signalStrength * look.glow
-                let halo = 4.2 * scale
-                context.fill(
-                    Path(ellipseIn: CGRect(x: position.x - halo, y: position.y - halo, width: halo * 2, height: halo * 2)),
-                    with: .color(look.links.color(0.22 * fade)))
-                let core = 1.5 * scale
-                context.fill(
-                    Path(ellipseIn: CGRect(x: position.x - core, y: position.y - core, width: core * 2, height: core * 2)),
-                    with: .color(bright.color(0.95 * fade)))
-            }
-        }
-
-        // Three dashed rings, alternating directions, tighter and stronger
-        // towards the inside.
-        for ring in Self.rings {
-            let r = side * ring.radius
-            var layer = context
-            layer.translateBy(x: center.x, y: center.y)
-            layer.rotate(by: .degrees(animator.ringTurn * ring.speed))
-            layer.stroke(
-                Path(ellipseIn: CGRect(x: -r, y: -r, width: r * 2, height: r * 2)),
-                with: .color(look.rings.color(ring.opacity * look.glow)),
-                style: StrokeStyle(lineWidth: ring.width * scale,
-                                   lineCap: ring.round ? .round : .butt,
-                                   dash: [ring.dash * scale, ring.gap * scale]))
-        }
-
-        drawStar(&context, center: center, side: side, scale: scale, glow: look.glow)
-    }
-
-    /// Warm white, a colour no state uses: the star is about the workshop,
-    /// not about the conversation.
-    private static let starGold = RGB(0xFFD479)
-
-    private func drawStar(_ context: inout GraphicsContext, center: CGPoint, side: Double, scale: Double, glow: Double) {
-        let presence = animator.starPresence
-        guard presence > 0.01 else { return }
-        let eased = presence * presence * (3 - 2 * presence)
-        let orbit = side * Self.rings[0].radius
-        // Arriving: pulled in from outside, onto the orbit. Leaving: falling
-        // into the orb.
-        let radius = animator.starLeaving
-            ? orbit - side * 0.20 * (1 - eased)
-            : orbit + side * 0.085 * (1 - eased)
-        let angle = animator.starAngle
-        let settle = animator.starSettle
-        let alpha = eased * glow
-
-        func point(at angle: Double, _ radius: Double) -> CGPoint {
-            CGPoint(x: center.x + cos(angle) * radius, y: center.y + sin(angle) * radius)
-        }
-        func disc(_ centre: CGPoint, _ r: Double) -> Path {
-            Path(ellipseIn: CGRect(x: centre.x - r, y: centre.y - r, width: r * 2, height: r * 2))
-        }
-
-        // The trail, while it travels.
-        let trail = 1 - settle
-        if trail > 0.03 {
-            for step in 1...24 {
-                let fade = 1 - Double(step) / 25
-                context.fill(disc(point(at: angle - Double(step) * 0.019, radius), (0.5 + 1.8 * fade) * scale),
-                             with: .color(Self.starGold.color(0.7 * fade * fade * trail * alpha)))
-            }
-        }
-
-        // Parked, it twinkles.
-        let twinkle = 0.5 + 0.5 * sin(animator.time * 2.6)
-        let position = point(at: angle, radius)
-        let halo = (13 + 6 * settle * twinkle) * scale
-        context.fill(disc(position, halo), with: .radialGradient(
-            Gradient(stops: [
-                .init(color: Self.starGold.color((0.42 + 0.25 * settle * twinkle) * alpha), location: 0),
-                .init(color: Self.starGold.color(0.10 * alpha), location: 0.45),
-                .init(color: Self.starGold.color(0), location: 1),
-            ]),
-            center: position, startRadius: 0, endRadius: halo))
-
-        // Four points, slowly turning.
-        let long = (6.6 + 2.2 * settle * twinkle) * scale
-        let turn = animator.time * 0.2
-        var star = Path()
-        for corner in 0..<8 {
-            let reach = corner.isMultiple(of: 2) ? long : long * 0.30
-            let direction = turn + Double(corner) * .pi / 4
-            let vertex = CGPoint(x: position.x + cos(direction) * reach, y: position.y + sin(direction) * reach)
-            if corner == 0 { star.move(to: vertex) } else { star.addLine(to: vertex) }
-        }
-        star.closeSubpath()
-        context.fill(star, with: .color(Self.starGold.mixed(with: RGB(0xFFFFFF), 0.65).color(alpha)))
+    func frame(at now: TimeInterval, drawing seconds: Double) {
+        guard enabled else { return }
+        if frames == 0 { windowStart = now } else { worstGap = max(worstGap, now - last) }
+        last = now
+        frames += 1
+        drawing += seconds
+        worstDrawing = max(worstDrawing, seconds)
+        guard now - windowStart >= 1 else { return }
+        let fps = Double(frames - 1) / (now - windowStart)
+        var line = String(format: "OLYMPIA orb fps=%.1f draw=%.2fms worst-draw=%.2fms worst-gap=%.1fms",
+                          fps, drawing / Double(frames) * 1000, worstDrawing * 1000, worstGap * 1000)
+        if gpuFrames > 0 { line += String(format: " gpu=%.2fms", gpuTime / Double(gpuFrames) * 1000) }
+        gpuTime = 0
+        gpuFrames = 0
+        log.notice("\(line, privacy: .public)")
+        #if os(macOS)
+        fputs(line + "\n", stderr)  // The Mac's test runs read the app's own output.
+        #endif
+        frames = 0
+        drawing = 0
+        worstDrawing = 0
+        worstGap = 0
     }
 }
+#endif
 
 /// Live audio levels for the orb, 0…1. Written by the link ten times a
 /// second from the WebRTC statistics, read by the orb on every frame.
