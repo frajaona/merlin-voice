@@ -623,7 +623,10 @@ Suivi des améliorations progressives. Mis à jour à chaque session de travail.
     panneaux vérifiés, **appui sur la touche, saisie, glisser, boutons
     de l'atelier dans le panneau : à essayer par Fred** ; **reste
     à faire** : une vraie session depuis le Mac (micro,
-    réseau local, écho), jamais tentée ; (e) signature : profil
+    réseau local, écho), jamais tentée ; fait le 25/12 : **icône** de
+    l'app pour l'iPad et le Mac (la sphère de rubans en parole, rendue
+    par le code de la boule : `ios/tools/icon/render.sh`), dans les deux
+    builds ; **pas installée sur l'iPad** ; (e) signature : profil
     gratuit = build à réinstaller tous les 7 jours. Voir `ios/README.md` et
     `docs/DECISIONS.md` 2026-12-23. Analyse d'origine du 06/09, toujours
     valable sur les plafonds : gains réels mais

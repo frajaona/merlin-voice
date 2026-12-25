@@ -34,6 +34,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.merlin.olympia
+        # The icon is App/Assets.xcassets/AppIcon: one set for both targets.
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         MARKETING_VERSION: "0.1.0"
@@ -74,6 +76,7 @@ targets:
       base:
         PRODUCT_NAME: Olympia
         PRODUCT_BUNDLE_IDENTIFIER: com.merlin.olympia.mac
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "5.0"
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
