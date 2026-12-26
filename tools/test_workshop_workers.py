@@ -51,6 +51,7 @@ def main():
     os.environ["PATH"] = f"{bin_dir}:/usr/bin:/bin"
     os.environ["FAKE_AGY_LOG"] = str(log)
     workshop.AGY_MODELS[:] = ["m1", "m2", "m3"]
+    workshop.LOG_FILE = tmp / "workshop.log"  # never the real data/workshop.log
 
     # 1. Premier modèle accepté : un seul appel.
     log.unlink(missing_ok=True)

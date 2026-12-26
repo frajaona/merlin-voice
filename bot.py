@@ -188,32 +188,43 @@ def _household_brief_note() -> str:
         return ""
 
 
-def _system_prompt(profile: lang_profile.LangProfile = lang_profile.FR) -> str:
+def _system_prompt(profile: lang_profile.LangProfile = lang_profile.FR, waiting=()) -> str:
     now = datetime.date.today()
     return (
         profile.system_prompt.format(current_date=profile.date_fn(now))
         + _household_brief_note()
-        + _skill_ready_note(profile)
+        + _skill_ready_note(profile, waiting)
     )
 
 
-def _skill_ready_note(profile: lang_profile.LangProfile = lang_profile.FR) -> str:
-    """One-time note about freshly built skill candidates awaiting approval."""
-    import json
-    ready_file = Path(__file__).resolve().parent / "data" / "skill-ready.jsonl"
-    if not ready_file.exists():
+def _waiting_skills() -> list:
+    """Built candidates Olympia has not told anyone about yet (never raises)."""
+    try:
+        import skill_admin
+        return skill_admin.unannounced()
+    except Exception as e:
+        logger.warning(f"skill-ready note skipped: {e}")
+        return []
+
+
+def _skill_ready_note(profile: lang_profile.LangProfile = lang_profile.FR, waiting=()) -> str:
+    """Note about built skill candidates awaiting approval (`waiting`, from
+    _waiting_skills). Reading it changes nothing: the session records the
+    announcement once Olympia has answered someone (_mark_skills_announced).
+    Until 2026-12-26 building the prompt recorded it, so a session nobody
+    spoke to used the note up and the tool was never announced."""
+    if not waiting:
         return ""
-    entries = [json.loads(l) for l in ready_file.read_text(encoding="utf-8").splitlines() if l.strip()]
-    fresh = [e for e in entries if not e.get("announced")]
-    if not fresh:
-        return ""
-    for e in fresh:
-        e["announced"] = True
-    ready_file.write_text(
-        "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries), encoding="utf-8"
-    )
-    capabilities = ", ".join(f"« {e['capability']} » (slug : {e['slug']})" for e in fresh)
+    capabilities = ", ".join(f"« {e['capability']} » (slug : {e['slug']})" for e in waiting)
     return profile.skill_ready_note.format(capabilities=capabilities)
+
+
+def _mark_skills_announced(waiting) -> None:
+    try:
+        import skill_admin
+        skill_admin.mark_announced([e["slug"] for e in waiting])
+    except Exception as e:
+        logger.warning(f"skill-ready announcement not recorded: {e}")
 
 # Tool plugins: every plugins/*.py exporting SCHEMA + handler is auto-loaded.
 # New capabilities are added there, never wired here (see plugins/README.md).
@@ -292,11 +303,13 @@ class AssistantResponseLogger(FrameProcessor):
     not have been heard. Tool-call rounds without text log nothing.
     """
 
-    def __init__(self, session_id: str, lang: str = "fr"):
+    def __init__(self, session_id: str, lang: str = "fr", on_first_reply=None):
         super().__init__()
         self._session_id = session_id
         self._lang = lang
         self._parts: list | None = None
+        # Called once, after the first reply with text (blocking: run in a thread).
+        self._on_first_reply = on_first_reply
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
@@ -311,6 +324,9 @@ class AssistantResponseLogger(FrameProcessor):
                 await asyncio.to_thread(
                     TRANSCRIPTS.append, self._session_id, "assistant", text, None, self._lang
                 )
+                if self._on_first_reply is not None:
+                    callback, self._on_first_reply = self._on_first_reply, None
+                    await asyncio.to_thread(callback)
         await self.push_frame(frame, direction)
 
 class HistoryTrimmer(FrameProcessor):
@@ -506,7 +522,10 @@ async def run_bot(webrtc_connection: SmallWebRTCConnection, lang: str = "fr"):
     for tool_name, module in plugins.items():
         llm.register_function(tool_name, module.handler)
 
-    messages = [{"role": "system", "content": _system_prompt(profile)}]
+    # Candidates waiting for approval: in the prompt now, recorded as announced
+    # only once Olympia has answered someone in this session.
+    waiting_skills = _waiting_skills()
+    messages = [{"role": "system", "content": _system_prompt(profile, waiting_skills)}]
     context = LLMContext(
         messages=messages,
         tools=ToolsSchema(standard_tools=[m.SCHEMA for m in plugins.values()]),
@@ -553,7 +572,10 @@ async def run_bot(webrtc_connection: SmallWebRTCConnection, lang: str = "fr"):
         aggregators.user(),
         HistoryTrimmer(),
         llm,
-        AssistantResponseLogger(session_id, profile.code),
+        AssistantResponseLogger(
+            session_id, profile.code,
+            on_first_reply=(lambda: _mark_skills_announced(waiting_skills)) if waiting_skills else None,
+        ),
         SilentTurnTTSFilter(),
         tts,
         transport.output(),

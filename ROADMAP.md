@@ -480,6 +480,20 @@ Suivi des améliorations progressives. Mis à jour à chaque session de travail.
   (`test_voir_la_meteo_d.py` depuis le 13/08, `test_donner_heure_date_actuelle.py` depuis le
   23/12) — actif depuis le second redémarrage du 24/12 à 19:53. Voir `docs/DECISIONS.md`
   2026-12-24.
+- **2026-12-26** — **Atelier : annonce « outil prêt », vérification sur le vrai service, liste de
+  modèles (`bot.py`, `skill_admin.py`, `workshop.py`)** — constat du jour : l'outil Sonos demandé
+  à 15:44 a bien été construit en 46 s, mais (1) Olympia ne l'a jamais annoncé : la note était
+  consommée par la première session ouverte, même muette — elle n'est maintenant notée qu'après
+  une réponse d'Olympia ; (2) le candidat oubliait 2 playlists sur 60 parce que l'agent ne lance
+  rien contre le vrai service — `build_prompt` lui demande désormais une vérification en lecture
+  seule (banc : 60/60 avec, 58/60 sans, Sonnet comme Opus) ; candidat du jour corrigé à la main,
+  toujours en attente d'accord ; (3) `gemini-4-argon` et `gemini-3.8-flash` ont quitté le
+  catalogue agy → `AGY_MODEL` = `claude-sonnet-5-5-high,claude-opus-5-5-high,gemini-4-neon-high`.
+  En passant : `data/workshop.log` n'a plus chaque ligne en double. **Outil Sonos activé et bot
+  redémarré le 26/12 à 16:34** (accord de Fred, les deux apps reconnectées seules) : au clavier,
+  Olympia liste les playlists, dit qu'il y en a 60 et cherche par nom. Rien essayé à la voix ;
+  le correctif de l'annonce servira à la prochaine construction. Voir `docs/DECISIONS.md`
+  2026-12-26.
 
 ## À faire (par ordre de valeur estimée)
 

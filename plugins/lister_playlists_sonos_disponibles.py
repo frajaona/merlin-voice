@@ -129,11 +129,19 @@ async def handler(params: FunctionCallParams):
                 "sources": data["sources"],
             })
             return
-        await params.result_callback({
+        result = {
             "playlists": names[:limite],
             "total": len(names),
             "sources": data["sources"],
-        })
+        }
+        if len(names) > limite:
+            # Sans ça, Olympia citait 30 noms sur 60 comme si c'était tout (26/12).
+            result["instruction"] = (
+                f"Dis qu'il y en a {len(names)} en tout et que tu n'en cites que "
+                f"les {limite} premières par ordre alphabétique ; propose de "
+                "chercher par nom pour les autres."
+            )
+        await params.result_callback(result)
     except Exception as e:
         logger.warning(f"lister_playlists_sonos_disponibles failed: {e}")
         await params.result_callback({"error": f"playlists indisponibles: {e}"})

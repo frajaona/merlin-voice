@@ -38,9 +38,13 @@ WORKERS = os.getenv("WORKSHOP_WORKERS", "agy,codex").split(",")
 # flash-3.8-high 583 s (sous le timeout de 900 s) en dernier recours. Liste
 # ordonnée : un modèle refusé fait sortir agy en quelques secondes
 # (« invalid model selection » / « NOT_FOUND ») → on passe au suivant.
+# 26/12 (agy 1.6.4) : gemini-4-argon et gemini-3.8-flash ont quitté le
+# catalogue, les deux derniers secours étaient donc morts. Banc du 26/12 sur
+# la demande du jour : sonnet-5-5-high 46 s, opus-5-5-high 99 s (même angle
+# mort que sonnet, pas mieux), gemini-4-neon-high 235 s (complet, plus gros).
 AGY_MODELS = [m.strip() for m in os.getenv(
     "AGY_MODEL",
-    "claude-sonnet-5-5-high,claude-opus-5-5-high,gemini-4-argon-high,gemini-3.8-flash-high",
+    "claude-sonnet-5-5-high,claude-opus-5-5-high,gemini-4-neon-high",
 ).split(",") if m.strip()]
 AGY_MODEL = AGY_MODELS[0]
 _AGY_MODEL_REJECTED = re.compile(r"invalid model selection|NOT_FOUND \(code 404\)")
@@ -51,12 +55,23 @@ WORKER_TIMEOUT_SECS = int(os.getenv("WORKSHOP_TIMEOUT_SECS", "900"))
 BANNED_IMPORTS = {"subprocess", "ctypes", "pty", "pickle", "multiprocessing", "shutil", "socket"}
 
 
+def _stdout_is_log() -> bool:
+    """build_skill and the dashboard start the workshop with stdout on the
+    log file (to keep tracebacks): printing there too wrote every line twice."""
+    try:
+        out, log_file = os.fstat(sys.stdout.fileno()), os.stat(LOG_FILE)
+        return (out.st_dev, out.st_ino) == (log_file.st_dev, log_file.st_ino)
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def log(msg: str):
     line = f"{datetime.datetime.now().isoformat(timespec='seconds')} {msg}"
-    print(line)
     LOG_FILE.parent.mkdir(exist_ok=True)
     with open(LOG_FILE, "a", encoding="utf-8") as f:
         f.write(line + "\n")
+    if not _stdout_is_log():
+        print(line)
 
 
 def notify_user(msg: str):
@@ -124,6 +139,13 @@ Crée exactement deux fichiers, et ne modifie AUCUN autre fichier :
    vérifier SCHEMA (FunctionSchema, nom = "{slug}") et que handler est une coroutine, puis appeler
    handler avec un faux FunctionCallParams (arguments réalistes, result_callback et llm.push_frame mockés)
    et vérifier que result_callback est appelé exactement une fois avec un dict. Exit code 0 si tout passe.
+
+Avant de terminer, si le plugin lit des données d'un service réel joignable depuis ce Mac
+(Home Assistant via plugins/_ha_common.py, par exemple), exécute-le une fois contre ce vrai
+service, EN LECTURE SEULE : aucun appel qui change un état (ne lance aucune musique, n'allume
+rien, n'écris rien). Compare ce qu'il renvoie avec ce que le service expose réellement et
+corrige ce que cette vérification révèle. Le test du point 2, lui, reste hors-ligne.
+Dans ton compte rendu final, dis ce que tu as vérifié sur le vrai service et ce que tu n'as pas pu vérifier.
 
 Ne fais aucun commit git. Quand les deux fichiers sont écrits et que le test passe, termine."""
 

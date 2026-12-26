@@ -33,6 +33,38 @@ def built_entry(slug: str) -> dict | None:
     return None
 
 
+def unannounced() -> list:
+    """Gate-passed candidates nobody has been told about and that still wait
+    for a decision: not announced, still in candidates/, not in plugins/."""
+    if not READY_FILE.exists():
+        return []
+    waiting = []
+    for line in READY_FILE.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        entry = json.loads(line)
+        slug = entry.get("slug") or ""
+        if (not entry.get("announced") and _SLUG_RE.match(slug)
+                and (REPO / "candidates" / f"{slug}.py").is_file()
+                and not (REPO / "plugins" / f"{slug}.py").exists()):
+            waiting.append(entry)
+    return waiting
+
+
+def mark_announced(slugs) -> None:
+    """Record that Olympia has told someone about these candidates. Re-reads
+    the file: a build may have added an entry since the session started."""
+    slugs = set(slugs)
+    if not slugs or not READY_FILE.exists():
+        return
+    entries = [json.loads(l) for l in READY_FILE.read_text(encoding="utf-8").splitlines() if l.strip()]
+    for entry in entries:
+        if entry.get("slug") in slugs:
+            entry["announced"] = True
+    READY_FILE.write_text(
+        "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries), encoding="utf-8")
+
+
 def close_backlog(capability: str, outcome: str, note: str = "") -> bool:
     """Close the Family Brain backlog line that request_feature opened for
     this capability (`outcome`: "done" or "dismissed").

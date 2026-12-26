@@ -281,6 +281,55 @@ class WorkshopQueueTests(unittest.TestCase):
         ready = [json.loads(l) for l in workshop.READY_FILE.read_text().splitlines()]
         self.assertEqual([r["slug"] for r in ready], [slug])
 
+    # -- telling someone a tool is ready -----------------------------------------
+
+    def test_ready_note_waits_for_a_reply(self):
+        """2026-12-26: the tool was built at 15:45, a session nobody spoke to
+        started at 15:46 and used the announcement up. Reading the waiting
+        candidates must change nothing; only mark_announced does."""
+        ready = skill_admin.READY_FILE
+        ready.write_text("".join(json.dumps(e) + "\n" for e in [
+            {"slug": "old_tool", "capability": "old", "announced": True},
+            {"slug": "sonos_tool", "capability": "lister les playlists", "announced": False},
+            {"slug": "live_tool", "capability": "already active", "announced": False},
+            {"slug": "gone_tool", "capability": "candidate removed", "announced": False},
+        ]))
+        for slug in ("old_tool", "sonos_tool"):
+            self.add_candidate(slug)
+        (self.repo / "plugins" / "live_tool.py").write_text("SCHEMA = 1\n")
+        before = ready.read_text()
+
+        # Any number of sessions may start: the note stays, the file is untouched.
+        for _ in range(3):
+            self.assertEqual([e["slug"] for e in skill_admin.unannounced()], ["sonos_tool"])
+        self.assertEqual(ready.read_text(), before)
+
+        # A candidate built while the session was open is not marked with the others.
+        with open(ready, "a") as f:
+            f.write(json.dumps({"slug": "new_tool", "capability": "new", "announced": False}) + "\n")
+        self.add_candidate("new_tool")
+        skill_admin.mark_announced(["sonos_tool"])
+        self.assertEqual([e["slug"] for e in skill_admin.unannounced()], ["new_tool"])
+        skill_admin.mark_announced([])
+        self.assertEqual([e["slug"] for e in skill_admin.unannounced()], ["new_tool"])
+
+    def test_log_lines_are_written_once(self):
+        """build_skill and the dashboard start workshop.py with stdout on the
+        log file: each line used to be written twice."""
+        workshop.LOG_FILE.parent.mkdir(exist_ok=True)
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import workshop; "
+                "from pathlib import Path; workshop.LOG_FILE = Path(sys.argv[2]); "
+                "workshop.log('one line')")
+        with open(workshop.LOG_FILE, "a") as log_file:
+            subprocess.run([sys.executable, "-c", code, str(REPO), str(workshop.LOG_FILE)],
+                           check=True, stdout=log_file, stderr=subprocess.STDOUT)
+        self.assertEqual(workshop.LOG_FILE.read_text().count("one line"), 1)
+        # Run by hand (stdout elsewhere), the line is still printed.
+        out = subprocess.run([sys.executable, "-c", code, str(REPO), str(workshop.LOG_FILE)],
+                             check=True, capture_output=True, text=True).stdout
+        self.assertIn("one line", out)
+        self.assertEqual(workshop.LOG_FILE.read_text().count("one line"), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
