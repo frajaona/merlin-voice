@@ -1,4 +1,4 @@
-"""Test autonome : venv/bin/python candidates/test_lister_playlists_sonos_disponibles.py"""
+"""Test autonome : venv/bin/python tools/test_lister_playlists_sonos_disponibles.py"""
 import asyncio
 import importlib.util
 import inspect
@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT))  # plugins/, lang_profile… comme le fait le bot
 
 from pipecat.adapters.schemas.function_schema import FunctionSchema  # noqa: E402
 
-PLUGIN = ROOT / "candidates" / "lister_playlists_sonos_disponibles.py"
+PLUGIN = ROOT / "plugins" / "lister_playlists_sonos_disponibles.py"
 spec = importlib.util.spec_from_file_location("lister_playlists_sonos_disponibles", PLUGIN)
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)

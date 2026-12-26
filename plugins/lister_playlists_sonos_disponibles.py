@@ -53,7 +53,12 @@ def _collect() -> dict:
     sts = common.states()
     if not sts:
         return {"error": "aucune enceinte Sonos vue par Home Assistant"}
-    eid = sorted(sts)[0]
+    # Une enceinte débranchée reste dans HA en « unavailable » (chambre_loulou
+    # le 26/12) : ce n'est pas elle qu'on interroge.
+    joignables = sorted(e for e, s in sts.items() if (s or {}).get("state") != "unavailable")
+    if not joignables:
+        return {"error": "aucune enceinte Sonos joignable pour le moment"}
+    eid = joignables[0]
 
     names: dict[str, str] = {}  # clé normalisée → nom affiché (dédoublonnage)
     sources: list[str] = []
@@ -66,10 +71,15 @@ def _collect() -> dict:
                 continue
             if not folder.get("media_content_type") or not folder.get("media_content_id"):
                 continue
+            # Tout ce qui est étoilé dans le dossier « Playlists » est une
+            # playlist, quel que soit son identifiant : celles des services de
+            # streaming sont en « FV:2/n » (vu sur les enceintes le 26/12 :
+            # « Découverte » et « Loulou&Gaby » manquaient).
+            in_playlists = "playlistcontainer" in str(folder["media_content_id"]).lower()
             for c in common.ws_browse(
                 eid, folder["media_content_type"], folder["media_content_id"]
             ):
-                if _is_playlist(c) and c.get("title"):
+                if (in_playlists or _is_playlist(c)) and c.get("title"):
                     names.setdefault(common.norm(c["title"]), c["title"])
         sources.append("favoris Sonos")
     except Exception as e:
