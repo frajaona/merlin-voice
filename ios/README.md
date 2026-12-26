@@ -133,8 +133,10 @@ le champ ensemble ; la ligne `OLYMPIA pill …` du journal dit ce qui est affich
 Avec un serveur (`OLYMPIA_TEST_SERVER`, `OLYMPIA_TEST_TOKEN`, `OLYMPIA_TEST_TRUST=1`) :
 `OLYMPIA_TEST_PILL=open`, `OLYMPIA_TEST_PILL_KEYS="Bonjour↩"` (↩ Entrée, ⇧↩
 Maj-Entrée, ⎋ Échap), `OLYMPIA_TEST_PILL_STOP_AFTER=1`, `OLYMPIA_TEST_PILL_CLOSE_AFTER=5`,
-`OLYMPIA_TEST_PILL_CLICK_AFTER=5` (clic sur la bulle), `OLYMPIA_TEST_BALL_CLICK_AFTER=1,3`,
-`OLYMPIA_TEST_PILL_HOVER=ball|bubble`, `OLYMPIA_TEST_EVENTS=1` (événements du
+`OLYMPIA_TEST_PILL_CLICK_AFTER=5` (clic sur la bulle), `OLYMPIA_TEST_PILL_PRESS_AFTER=5`
+(appui de souris envoyé au panneau de la boule, sans le pointeur : sur la croix de
+la réponse, ou `OLYMPIA_TEST_PILL_PRESS=bubble|slide`), `OLYMPIA_TEST_BALL_CLICK_AFTER=1,3`,
+`OLYMPIA_TEST_PILL_HOVER=ball|near|bubble|close`, `OLYMPIA_TEST_EVENTS=1` (événements du
 serveur dans le journal), `OLYMPIA_TEST_SNAPSHOT_AFTER=3,9` (plusieurs images).
 `OLYMPIA_TEST_THREAD=1 OLYMPIA_TEST_PANEL=conversation OLYMPIA_TEST_TYPED="un|deux"` :
 le panneau Conversation, où chaque texte est tapé puis reçoit une réponse factice

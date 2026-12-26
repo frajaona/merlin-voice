@@ -642,7 +642,9 @@ Suivi des améliorations progressives. Mis à jour à chaque session de travail.
     panneau Conversation, et un clic sur la ligne de l'atelier ouvre
     le panneau Atelier, redessiné le même jour : cartes, texte plus
     lisible, bouton « Activer » enfin visible, et il s'écarte du champ
-    quand les deux sont ouverts ; clics réels à essayer par Fred) et
+    quand les deux sont ouverts ; une croix sur le coin haut droit d'une
+    réponse la ferme, visible quand le pointeur est près de la bulle ;
+    clics réels à essayer par Fred) et
     réglage
     **« Texte seul »**, coupé par défaut, qui ouvre la session sans
     micro ; vu par images et par trois vraies sessions texte avec le

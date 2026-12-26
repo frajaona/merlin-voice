@@ -120,6 +120,21 @@ final class BallPlace {
     var bubble = CGRect.zero
     /// A click on the bubble does something (it holds an answer).
     var bubbleActs = false
+    /// The bubble holds an answer: it has a cross on its top right corner,
+    /// shown while the pointer is near (`PillModel.nearBubble`).
+    var bubbleCloses = false
+    /// The bubble came, went or moved: the pointer may be near it now
+    /// without having moved.
+    @ObservationIgnored var bubbleMoved: (() -> Void)?
+    /// Where that cross is drawn, in the same frame; empty when there is
+    /// none. Worked out from the bubble: a place of its own, watched like
+    /// the bubble's, was emptied by the view it replaced as it left.
+    var close: CGRect {
+        guard bubbleCloses, !bubble.isEmpty else { return .zero }
+        return CGRect(x: bubble.maxX - BubbleClose.inset - BubbleClose.side / 2,
+                      y: bubble.minY + BubbleClose.inset - BubbleClose.side / 2,
+                      width: BubbleClose.side, height: BubbleClose.side)
+    }
 }
 
 // MARK: The ball
@@ -365,6 +380,37 @@ private struct BubbleView: View {
     }
 }
 
+/// The cross on the top right corner of an answer: a click and the bubble
+/// lets go of it. It sits on the outline, half out, so the answer keeps its
+/// whole width, and only shows while the pointer is near the bubble.
+struct BubbleClose: View {
+    var lit: Bool
+    var english: Bool
+
+    static let side: CGFloat = 18
+    /// From the bubble's corner to the cross's centre, each way: where
+    /// the outline turns.
+    static let inset: CGFloat = 5
+    /// How far around the bubble the pointer brings the cross out.
+    static let reach: CGFloat = 24
+
+    var body: some View {
+        Image(systemName: "xmark")
+            .font(.system(size: 8, weight: .bold))
+            .foregroundStyle(Color.white.opacity(lit ? 1 : 0.8))
+            .frame(width: Self.side, height: Self.side)
+            .background { Circle().fill(Color(.sRGB, white: lit ? 0.34 : 0.2, opacity: 1)) }
+            .overlay {
+                Circle().stroke(Color.white.opacity(lit ? 0.45 : 0.24), lineWidth: 1)
+                    .padding(0.5)
+            }
+            .compositingGroup()
+            .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+            .accessibilityLabel(english ? "Close the answer" : "Fermer la réponse")
+            .accessibilityAddTraits(.isButton)
+    }
+}
+
 /// Everything the panel shows: the ball in its corner, the bubble by it.
 struct BallStage: View {
     @Environment(DialogueModel.self) private var model
@@ -394,12 +440,32 @@ struct BallStage: View {
                     // A box with no height on the ball's edge: the bubble
                     // grows away from it, whatever its number of lines.
                     BubbleView(content: content, english: model.settings.lang == "en")
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { place.bubble = $0 }
-                        .onAppear { place.bubbleActs = acts }
+                        .overlay(alignment: .topTrailing) {
+                            if content.isAnswer {
+                                // Its centre on the outline (`BallPlace.close`
+                                // says the same place to the clicks).
+                                BubbleClose(lit: pill.onClose, english: model.settings.lang == "en")
+                                    .offset(x: BubbleClose.side / 2 - BubbleClose.inset,
+                                            y: BubbleClose.inset - BubbleClose.side / 2)
+                                    .opacity(pill.nearBubble ? 1 : 0)
+                                    .animation(.easeOut(duration: 0.15), value: pill.nearBubble)
+                            }
+                        }
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                            place.bubble = $0
+                            place.bubbleMoved?()
+                        }
+                        .onAppear {
+                            place.bubbleActs = acts
+                            place.bubbleCloses = content.isAnswer
+                        }
                         .onChange(of: acts) { _, acts in place.bubbleActs = acts }
+                        .onChange(of: content.isAnswer) { _, closes in place.bubbleCloses = closes }
                         .onDisappear {
                             place.bubble = .zero
                             place.bubbleActs = false
+                            place.bubbleCloses = false
+                            place.bubbleMoved?()
                         }
                         .frame(width: room, alignment: place.leading ? .leading : .trailing)
                         .frame(width: widest, alignment: place.leading ? .leading : .trailing)
@@ -449,6 +515,7 @@ final class BallPanel: NSPanel {
         host.sizingOptions = []
         host.ball = self
         contentView = host
+        place.bubbleMoved = { [weak self] in self?.pointerNow() }
     }
 
     override var canBecomeKey: Bool { false }
@@ -515,6 +582,21 @@ final class BallPanel: NSPanel {
         !place.bubble.isEmpty && place.bubble.contains(CGPoint(x: point.x, y: frame.height - point.y))
     }
 
+    /// Is this point of the panel (window coordinates) on the bubble or
+    /// close enough to bring the cross of an answer out?
+    func bubbleNear(_ point: NSPoint) -> Bool {
+        !place.bubble.isEmpty && place.bubble.insetBy(dx: -BubbleClose.reach, dy: -BubbleClose.reach)
+            .contains(CGPoint(x: point.x, y: frame.height - point.y))
+    }
+
+    /// Is this point of the panel (window coordinates) on the cross of an
+    /// answer? A little wider than it is drawn: it is small. Only while
+    /// the cross shows: hidden, its place is the bubble's again.
+    func closeContains(_ point: NSPoint) -> Bool {
+        MacShell.pill.nearBubble && !place.close.isEmpty
+            && place.close.insetBy(dx: -4, dy: -4).contains(CGPoint(x: point.x, y: frame.height - point.y))
+    }
+
     /// A click on the ball, or the global key. Text only: it opens the
     /// field, takes the keyboard back to it, or closes it; while she speaks
     /// it still cuts her off.
@@ -538,6 +620,12 @@ final class BallPanel: NSPanel {
         }
     }
 
+    /// A click on the cross of an answer: it leaves the bubble at once,
+    /// and opens nothing.
+    func closeClicked() {
+        MacShell.pill.dismiss()
+    }
+
     #if DEBUG
     /// `OLYMPIA_TEST_PILL_HOVER`: the pointer is where the launch says.
     static var pointerFrozen = false
@@ -553,9 +641,24 @@ final class BallPanel: NSPanel {
         #endif
         let pill = MacShell.pill
         let onBall = point.map(ballContains) ?? false
-        let onBubble = point.map(bubbleContains) ?? false
+        // First: the cross only takes the pointer once it shows.
+        let near = point.map(bubbleNear) ?? false
+        if pill.nearBubble != near { pill.nearBubble = near }
+        let onClose = point.map(closeContains) ?? false
+        // The cross is part of the bubble: the answer stays under it too.
+        let onBubble = onClose || (point.map(bubbleContains) ?? false)
         if pill.onBall != onBall { pill.onBall = onBall }
         if pill.onBubble != onBubble { pill.onBubble = onBubble }
+        if pill.onClose != onClose { pill.onClose = onClose }
+    }
+}
+
+extension BallPanel {
+    /// The bubble came, went or moved under a pointer that did not: look
+    /// where the pointer is.
+    func pointerNow() {
+        let at = convertPoint(fromScreen: NSEvent.mouseLocation)
+        pointer(NSRect(origin: .zero, size: frame.size).contains(at) ? at : nil)
     }
 }
 
@@ -566,6 +669,7 @@ final class BallHost: NSHostingView<AnyView> {
     private var origin = NSPoint.zero
     private var dragging = false
     private var onBall = true
+    private var onClose = false
     private var hoverArea: NSTrackingArea?
 
     required init(rootView: AnyView) {
@@ -581,8 +685,10 @@ final class BallHost: NSHostingView<AnyView> {
         let inWindow = superview?.convert(point, to: nil) ?? point
         guard let ball else { return nil }
         if ball.ballContains(inWindow) { return self }
-        // An answer or the workshop's line in the bubble takes clicks too;
-        // nothing else does.
+        // An answer or the workshop's line in the bubble takes clicks too,
+        // and so does the cross on an answer's corner, which reaches a
+        // little out of the bubble; nothing else does.
+        if ball.closeContains(inWindow) { return self }
         return ball.place.bubbleActs && ball.bubbleContains(inWindow) ? self : nil
     }
 
@@ -617,6 +723,7 @@ final class BallHost: NSHostingView<AnyView> {
 
     override func mouseDown(with event: NSEvent) {
         onBall = ball?.ballContains(event.locationInWindow) ?? true
+        onClose = !onBall && ball?.closeContains(event.locationInWindow) == true
         start = NSEvent.mouseLocation
         origin = window?.frame.origin ?? .zero
         dragging = false
@@ -635,7 +742,13 @@ final class BallHost: NSHostingView<AnyView> {
 
     override func mouseUp(with event: NSEvent) {
         guard onBall else {
-            ball?.bubbleClicked()
+            if onClose {
+                // Pressed on the cross: it closes if let go there, and a
+                // press that slid off it does nothing.
+                if ball?.closeContains(event.locationInWindow) == true { ball?.closeClicked() }
+            } else {
+                ball?.bubbleClicked()
+            }
             return
         }
         if dragging {
@@ -993,7 +1106,9 @@ final class MacShell: NSObject, NSApplicationDelegate {
         if let under = environment["OLYMPIA_TEST_PILL_HOVER"] {
             BallPanel.pointerFrozen = true
             pill.onBall = under == "ball"
-            pill.onBubble = under == "bubble"
+            pill.nearBubble = ["near", "bubble", "close"].contains(under)
+            pill.onBubble = under == "bubble" || under == "close"
+            pill.onClose = under == "close"
         }
         if let keys = environment["OLYMPIA_TEST_PILL_KEYS"] {
             let real = environment["OLYMPIA_TEST_PILL"] == "key"
@@ -1036,6 +1151,36 @@ final class MacShell: NSObject, NSApplicationDelegate {
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(after))
                 self?.panel?.bubbleClicked()
+            }
+        }
+        // OLYMPIA_TEST_PILL_PRESS_AFTER=3: a press of the mouse button sent
+        // to the ball's panel, without the pointer. OLYMPIA_TEST_PILL_PRESS
+        // says where: cross (the cross of the answer, by default), bubble
+        // (the middle of the bubble), slide (down on the cross, up on the
+        // middle of the bubble).
+        if let after = seconds("OLYMPIA_TEST_PILL_PRESS_AFTER") {
+            let what = environment["OLYMPIA_TEST_PILL_PRESS"] ?? "cross"
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(after))
+                guard let ball = self?.panel else { return }
+                func inWindow(_ rect: CGRect) -> NSPoint { NSPoint(x: rect.midX, y: ball.frame.height - rect.midY) }
+                let (cross, middle) = (inWindow(ball.place.close), inWindow(ball.place.bubble))
+                let down = what == "bubble" ? middle : cross
+                let up = what == "cross" ? cross : middle
+                func event(_ type: NSEvent.EventType, _ at: NSPoint) -> NSEvent? {
+                    NSEvent.mouseEvent(with: type, location: at, modifierFlags: [],
+                                       timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: ball.windowNumber,
+                                       context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+                }
+                let taker = ball.contentView?.hitTest(down)
+                if let taker, let press = event(.leftMouseDown, down), let release = event(.leftMouseUp, up) {
+                    taker.mouseDown(with: press)
+                    taker.mouseUp(with: release)
+                }
+                try? await Task.sleep(for: .milliseconds(400))
+                let state = Self.state
+                fputs("OLYMPIA press \(what) down=\(down) up=\(up) taken=\(taker != nil) "
+                    + "conversation=\(state.conversationOpen) workshop=\(state.workshopOpen) after: \(self?.pillNotes() ?? "-")\n", stderr)
             }
         }
     }
@@ -1091,7 +1236,7 @@ final class MacShell: NSObject, NSApplicationDelegate {
         return "active=\(NSApp.isActive) front=\(front?.bundleIdentifier ?? "-")/\(front?.processIdentifier ?? 0) me=\(ProcessInfo.processInfo.processIdentifier) "
             + "open=\(pill.isOpen) key=\(pillPanel?.isKeyWindow ?? false) lines=\(pill.lines) busy=\(pill.busy) "
             + "writing=\(pill.isWriting) orb=\(model.orb.rawValue) draft=\"\(pill.draft)\" bubble=\(content) "
-            + "bubbleRect=\(panel?.place.bubble ?? .zero) ball=\(panel?.restRect ?? .zero) pill=\(pillPanel?.frame ?? .zero)"
+            + "bubbleRect=\(panel?.place.bubble ?? .zero) cross=\(panel?.place.close ?? .zero) ball=\(panel?.restRect ?? .zero) pill=\(pillPanel?.frame ?? .zero)"
     }
     #endif
 

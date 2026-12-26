@@ -63,6 +63,11 @@ final class PillModel {
     /// The pointer is on the ball, on the bubble.
     var onBall = false
     var onBubble = false
+    /// The pointer is on the bubble or close to it: the cross of an
+    /// answer shows, and takes clicks.
+    var nearBubble = false
+    /// The pointer is on the cross of an answer.
+    var onClose = false
     /// The thread entry of the last question asked from the field: the
     /// bubble shows what Olympia answers to it.
     private(set) var turn: Int?
@@ -135,6 +140,16 @@ final class PillModel {
         guard let waiting, isOpen, Date().timeIntervalSince(waiting.since) < Self.patience,
               draft.trimmingCharacters(in: .whitespacesAndNewlines) == waiting.text else { return }
         deliver(waiting.text)
+    }
+
+    /// The cross on an answer: the bubble lets go of it now. The answer is
+    /// still in the thread, and she goes on if she was still at it.
+    func dismiss() {
+        lingerTask?.cancel()
+        turn = nil
+        onClose = false
+        onBubble = false
+        nearBubble = false
     }
 
     /// The answer stays a while after the field has gone: longer while she

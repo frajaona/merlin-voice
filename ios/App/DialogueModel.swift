@@ -574,8 +574,10 @@ final class DialogueModel {
     ///     OLYMPIA_TEST_PILL_STOP_AFTER=1     Mac: press the pill's Stop that long after she starts on the answer
     ///     OLYMPIA_TEST_PILL_CLOSE_AFTER=5    Mac: close the field that long after launch
     ///     OLYMPIA_TEST_PILL_CLICK_AFTER=5    Mac: click the bubble that long after launch
+    ///     OLYMPIA_TEST_PILL_PRESS_AFTER=5    Mac: a mouse press sent to the ball's panel that long after launch, on the answer's cross
+    ///     OLYMPIA_TEST_PILL_PRESS=bubble     Mac: … or on the middle of the bubble, or slide (down on the cross, up on the bubble)
     ///     OLYMPIA_TEST_BALL_CLICK_AFTER=1,3  Mac: click the ball at those times after launch
-    ///     OLYMPIA_TEST_PILL_HOVER=ball       Mac: the pointer is on the ball, or on the bubble (until it really moves there)
+    ///     OLYMPIA_TEST_PILL_HOVER=ball       Mac: the pointer is on the ball, near the bubble (near), on it (bubble) or on its cross (close), until it really moves there
     ///     OLYMPIA_TEST_EVENTS=1              every event of the server on the error output
     func applyTestHooks(_ environment: [String: String] = ProcessInfo.processInfo.environment) {
         applyPreviewHooks(environment)
