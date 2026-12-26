@@ -623,7 +623,12 @@ Suivi des améliorations progressives. Mis à jour à chaque session de travail.
     panneaux vérifiés, **appui sur la touche, saisie, glisser, boutons
     de l'atelier dans le panneau : à essayer par Fred** ; fait le 25/12 :
     **écrire à la boule** (un champ sort de la boule, la réponse dans la
-    bulle ; Entrée envoie, Stop l'arrête, Échap ferme) et réglage
+    bulle ; Entrée envoie, Stop l'arrête, Échap ferme ; depuis le 26/12
+    un clic sur une réponse dans la bulle, courte ou longue, ouvre le
+    panneau Conversation, et un clic sur la ligne de l'atelier ouvre
+    le panneau Atelier, redessiné le même jour : cartes, texte plus
+    lisible, bouton « Activer » enfin visible ; clics réels à essayer
+    par Fred) et réglage
     **« Texte seul »**, coupé par défaut, qui ouvre la session sans
     micro ; vu par images et par trois vraies sessions texte avec le
     bot (micro resté fermé), **rien à la main : pointeur, raccourci,

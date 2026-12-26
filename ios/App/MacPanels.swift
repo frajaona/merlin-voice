@@ -182,8 +182,7 @@ private struct PanelFrame: View {
             case .conversation:
                 ConversationPanel(typing: $typing, showsTitle: false, metrics: .compact, newestLast: true)
             case .workshop:
-                WorkshopList()
-                    .scrollContentBackground(.hidden)
+                WorkshopList(compact: true)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

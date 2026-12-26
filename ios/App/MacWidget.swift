@@ -381,6 +381,8 @@ struct BallStage: View {
         let content = MacShell.state.anyPanelOpen
             ? nil : BallBubble.content(model, pill, room: min(PillMetrics.answerWidth, widest))
         let room = min(content?.isAnswer == true ? PillMetrics.answerWidth : BallMetrics.lineWidth, widest)
+        // An answer and the workshop's line open a panel when clicked.
+        let acts = content != nil && BallBubble.click(model, pill, room: room) != nil
         // Above the field when it is taller than the ball.
         let lift = 10 + pill.lift(rest: metrics.rest)
         BallView(look: model.settings.ballFrame, state: pill.isWriting ? .speaking : model.orb, cue: model.workshop.cue,
@@ -393,8 +395,8 @@ struct BallStage: View {
                     // grows away from it, whatever its number of lines.
                     BubbleView(content: content, english: model.settings.lang == "en")
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { place.bubble = $0 }
-                        .onAppear { place.bubbleActs = content.isAnswer }
-                        .onChange(of: content.isAnswer) { _, acts in place.bubbleActs = acts }
+                        .onAppear { place.bubbleActs = acts }
+                        .onChange(of: acts) { _, acts in place.bubbleActs = acts }
                         .onDisappear {
                             place.bubble = .zero
                             place.bubbleActs = false
@@ -524,14 +526,15 @@ final class BallPanel: NSPanel {
         }
     }
 
-    /// A click on an answer in the bubble: the whole of it when it is cut
-    /// short, else the field again.
+    /// A click on the bubble. On an answer, short or cut short: the
+    /// Conversation panel, where the whole thread is. On the workshop's
+    /// line: the workshop panel, where the tool it speaks of is.
     func bubbleClicked() {
         guard place.bubbleActs else { return }
-        if case .answer(_, more: true)? = BallBubble.content(model, MacShell.pill, room: place.bubble.width) {
-            MacShell.state.conversationOpen = true
-        } else if !MacShell.pill.isOpen {
-            MacShell.shared?.openPill()
+        switch BallBubble.click(model, MacShell.pill, room: place.bubble.width) {
+        case .conversation: MacShell.state.conversationOpen = true
+        case .workshop: MacShell.state.workshopOpen = true
+        case nil: break
         }
     }
 
@@ -578,7 +581,8 @@ final class BallHost: NSHostingView<AnyView> {
         let inWindow = superview?.convert(point, to: nil) ?? point
         guard let ball else { return nil }
         if ball.ballContains(inWindow) { return self }
-        // An answer in the bubble takes clicks too; nothing else does.
+        // An answer or the workshop's line in the bubble takes clicks too;
+        // nothing else does.
         return ball.place.bubbleActs && ball.bubbleContains(inWindow) ? self : nil
     }
 

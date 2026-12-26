@@ -235,7 +235,22 @@ enum BubbleContent: Equatable {
     }
 }
 
+/// The panel a click on the bubble opens.
+enum BubbleClick {
+    case conversation, workshop
+}
+
 extension BallBubble {
+    /// What a click on the bubble opens: Conversation for an answer, the
+    /// workshop for its own line (building, ready). Nothing for the rest.
+    @MainActor
+    static func click(_ model: DialogueModel, _ pill: PillModel, room: CGFloat) -> BubbleClick? {
+        guard let content = content(model, pill, room: room) else { return nil }
+        if content.isAnswer { return .conversation }
+        if case .line(let text, _) = content, session(model) == nil, text == workshop(model)?.text { return .workshop }
+        return nil
+    }
+
     /// The bubble: the word about the session first, then the exchange
     /// started from the field, then the workshop, then a hint under the
     /// pointer.

@@ -111,6 +111,11 @@ en `…-metal.png`, sur fond transparent.
 Réglages → « Boule flottante » → « Texte seul » (ou menu du point), coupé par
 défaut. Coché : la session s'ouvre sans micro, un clic sur la boule (ou le
 raccourci global) ouvre un champ à côté d'elle, la réponse s'écrit dans la bulle.
+Un clic sur une réponse dans la bulle, courte ou longue, ouvre le panneau Conversation ;
+un clic sur la ligne de l'atelier (« 1 outil prêt · Atelier ») ouvre le panneau Atelier.
+Le panneau Atelier flottant a sa propre mise en page (cartes, `WorkshopList(compact: true)`
+dans `App/WorkshopViews.swift`) ; la feuille de la fenêtre et de l'iPad garde la liste.
+`OLYMPIA_TEST_WORKSHOP_OPEN=1` ouvre ses replis pour une image.
 Entrée envoie, Maj-Entrée va à la ligne, Échap ferme, le bouton devient Stop
 pendant qu'elle répond. En mode voix : menu du point → « Écrire à Olympia… ».
 Le code : `App/MacPill.swift` ; les règles : `docs/DECISIONS.md` (25/12).

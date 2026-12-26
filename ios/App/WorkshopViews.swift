@@ -132,6 +132,10 @@ struct WorkshopSheet: View {
 /// and in the Mac's floating panel.
 struct WorkshopList: View {
     @Environment(DialogueModel.self) private var model
+    /// The Mac's floating panel: cards in place of the list, smaller text
+    /// in colours set by hand, buttons drawn by hand. The sheet keeps the
+    /// list.
+    var compact = false
 
     private enum Decision: Identifiable {
         case build(WorkshopRequest)
@@ -151,6 +155,63 @@ struct WorkshopList: View {
 
     var body: some View {
         let workshop = model.workshop
+        Group {
+            if compact {
+                cards(workshop)
+            } else {
+                list(workshop)
+            }
+        }
+        .alert(title, isPresented: Binding(get: { decision != nil }, set: { if !$0 { decision = nil } }),
+               presenting: decision) { decision in
+            switch decision {
+            case .build(let request):
+                Button("Construire") { workshop.build(request) }
+            case .approve(let request):
+                Button("Activer") { workshop.approve(request) }
+            case .dismiss(let request):
+                Button("Écarter", role: .destructive) { workshop.dismiss(request) }
+            }
+            Button("Annuler", role: .cancel) {}
+        } message: { decision in
+            Text(explanation(decision))
+        }
+    }
+
+    /// The floating panel: what needs a decision in a card of its own, then
+    /// the tools already in use, then the log.
+    private func cards(_ workshop: WorkshopModel) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                if let problem = workshop.problem {
+                    PanelNote(text: problem, icon: "exclamationmark.triangle.fill", tint: softCoral)
+                } else if let notice = workshop.notice {
+                    PanelNote(text: notice, icon: "checkmark.circle.fill", tint: OrbLook.green.color())
+                }
+                if let state = workshop.state {
+                    if state.open.isEmpty {
+                        PanelNote(text: "Rien à l'atelier.", icon: nil, tint: Ink.soft)
+                    }
+                    ForEach(ordered(state)) { request in
+                        WorkshopCard(request: request, state: state,
+                                     busy: workshop.working.contains(request.id),
+                                     build: { decision = .build(request) },
+                                     approve: { decision = .approve(request) },
+                                     discard: { decision = .dismiss(request) })
+                    }
+                    let tools = state.requests(in: .active)
+                    if !tools.isEmpty { ActiveTools(tools: tools) }
+                    if !state.log.isEmpty { PanelLog(lines: state.log) }
+                } else {
+                    PanelNote(text: "L'atelier ne répond pas.", icon: nil, tint: Ink.soft)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func list(_ workshop: WorkshopModel) -> some View {
         List {
             if let problem = workshop.problem {
                 Section { Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(coral) }
@@ -193,20 +254,6 @@ struct WorkshopList: View {
             } else {
                 Section { Text("L'atelier ne répond pas.").foregroundStyle(.secondary) }
             }
-        }
-        .alert(title, isPresented: Binding(get: { decision != nil }, set: { if !$0 { decision = nil } }),
-               presenting: decision) { decision in
-            switch decision {
-            case .build(let request):
-                Button("Construire") { workshop.build(request) }
-            case .approve(let request):
-                Button("Activer") { workshop.approve(request) }
-            case .dismiss(let request):
-                Button("Écarter", role: .destructive) { workshop.dismiss(request) }
-            }
-            Button("Annuler", role: .cancel) {}
-        } message: { decision in
-            Text(explanation(decision))
         }
     }
 
@@ -259,7 +306,7 @@ private struct WorkshopRow: View {
                 Text(request.capability)
                     .font(.system(size: 17, weight: .semibold))
                 Spacer(minLength: 12)
-                badge(stage)
+                StageBadge(stage: stage)
             }
             if let said = request.userRequest {
                 Text(quoted(said))
@@ -299,22 +346,6 @@ private struct WorkshopRow: View {
         }
         .padding(.vertical, 6)
         .accessibilityElement(children: .contain)
-    }
-
-    private func badge(_ stage: WorkshopStage) -> some View {
-        let (text, tint): (String, Color) = switch stage {
-        case .queued: ("en attente", Color(white: 0.55))
-        case .building: ("construction", gold)
-        case .ready: ("prêt", gold)
-        case .active: ("actif", OrbLook.green.color())
-        case .failed: ("échec", coral)
-        }
-        return Text(text)
-            .font(.system(size: 12, weight: .semibold, design: .rounded))
-            .foregroundStyle(tint)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3)
-            .background(Capsule().fill(tint.opacity(0.14)))
     }
 
     @ViewBuilder
@@ -376,6 +407,338 @@ private struct WorkshopRow: View {
             parts.append(stage == .failed ? "arrêté après \(clock(duration))" : "construit en \(clock(duration))")
         }
         return parts.joined(separator: " · ")
+    }
+}
+
+/// Where a request stands, in a word.
+private struct StageBadge: View {
+    var stage: WorkshopStage
+
+    var body: some View {
+        let (text, tint): (String, Color) = switch stage {
+        case .queued: ("en attente", Color(white: 0.55))
+        case .building: ("construction", gold)
+        case .ready: ("prêt", gold)
+        case .active: ("actif", OrbLook.green.color())
+        case .failed: ("échec", coral)
+        }
+        Text(text)
+            .font(.system(size: 12, weight: .semibold, design: .rounded))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(tint.opacity(0.14)))
+    }
+}
+
+// MARK: The floating panel (Mac)
+
+/// The panel's greys, set by hand: the system's secondary and tertiary
+/// come out too dim on its near-black.
+private enum Ink {
+    static let strong = Color(white: 0.96)
+    static let body = Color(white: 0.84)
+    static let soft = Color(white: 0.7)
+    static let faint = Color(white: 0.58)
+}
+
+/// Coral light enough to be read as text on the panel.
+private let softCoral = RGB(0xFF8A80).color()
+
+#if DEBUG
+/// `OLYMPIA_TEST_WORKSHOP_OPEN=1`: the folds start open, for a picture.
+private let foldsStartOpen = ProcessInfo.processInfo.environment["OLYMPIA_TEST_WORKSHOP_OPEN"] == "1"
+#else
+private let foldsStartOpen = false
+#endif
+
+private extension View {
+    /// A block of the panel: a shade lighter than its ground.
+    func panelCard() -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.white.opacity(0.05), in: shape)
+            .overlay(shape.strokeBorder(Color.white.opacity(0.07), lineWidth: 1))
+    }
+}
+
+/// A button drawn by hand. The system's coloured button loses its colour
+/// in a window that does not have the keyboard, and this panel takes it
+/// only to type: "Activer" was black on dark grey there.
+private struct PanelButtonStyle: ButtonStyle {
+    /// Filled with this colour under black text; nil: an outline and coral
+    /// text, for what discards.
+    var fill: Color?
+
+    func makeBody(configuration: Configuration) -> some View {
+        Face(fill: fill, configuration: configuration)
+    }
+
+    private struct Face: View {
+        @Environment(\.isEnabled) private var enabled
+        var fill: Color?
+        var configuration: Configuration
+
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+            configuration.label
+                .labelStyle(.titleAndIcon)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(fill == nil ? softCoral : Color.black)
+                .padding(.horizontal, 14)
+                .frame(height: 30)
+                .background(fill ?? Color.white.opacity(0.06), in: shape)
+                .overlay { if fill == nil { shape.strokeBorder(softCoral.opacity(0.45), lineWidth: 1) } }
+                .opacity(!enabled ? 0.4 : configuration.isPressed ? 0.7 : 1)
+                .contentShape(shape)
+        }
+    }
+}
+
+/// A line that opens what is under it, with its arrow.
+private struct Fold<Content: View>: View {
+    var title: String
+    @State private var open = foldsStartOpen
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Button { withAnimation(.easeOut(duration: 0.15)) { open.toggle() } } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                        .frame(width: 10)
+                    Text(title).font(.system(size: 12.5, weight: .medium))
+                }
+                .foregroundStyle(Ink.body)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(open ? "ouvert" : "fermé")
+            if open { content }
+        }
+    }
+}
+
+/// A word from the workshop itself: a problem, a thing done, nothing to show.
+private struct PanelNote: View {
+    var text: String
+    var icon: String?
+    var tint: Color
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if let icon { Image(systemName: icon).font(.system(size: 12, weight: .semibold)) }
+            Text(text)
+                .font(.system(size: 13))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .panelCard()
+    }
+}
+
+/// One request in the floating panel. What to read first on top: its
+/// name, where it stands, what there is to decide and the buttons for it.
+/// The small print (file name, agent, times) under the buttons.
+private struct WorkshopCard: View {
+    var request: WorkshopRequest
+    var state: WorkshopState
+    var busy: Bool
+    var build: () -> Void
+    var approve: () -> Void
+    var discard: () -> Void
+
+    var body: some View {
+        let stage = state.stage(of: request)
+        VStack(alignment: .leading, spacing: 11) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(request.capability)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Ink.strong)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    StageBadge(stage: stage)
+                }
+                if let said = request.userRequest {
+                    Text(quoted(said))
+                        .font(.system(size: 13))
+                        .foregroundStyle(Ink.soft)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            Steps(stage: stage)
+
+            detail(stage)
+
+            if stage != .building {
+                HStack(spacing: 8) {
+                    if stage == .queued {
+                        Button(action: build) { Label("Construire", systemImage: "hammer.fill") }
+                            .buttonStyle(PanelButtonStyle(fill: gold))
+                            .disabled(state.building != nil)
+                    }
+                    if stage == .ready, request.slug != nil {
+                        Button("Activer", action: approve)
+                            .buttonStyle(PanelButtonStyle(fill: OrbLook.green.color()))
+                    }
+                    Button(stage == .queued ? "Annuler la demande" : "Écarter", role: .destructive, action: discard)
+                        .buttonStyle(PanelButtonStyle(fill: nil))
+                    if busy { ProgressView().controlSize(.small) }
+                }
+                .disabled(busy)
+            }
+
+            small(stage)
+        }
+        .padding(14)
+        .panelCard()
+        .accessibilityElement(children: .contain)
+    }
+
+    private func sentence(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 13))
+            .foregroundStyle(Ink.body)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private func detail(_ stage: WorkshopStage) -> some View {
+        switch stage {
+        case .queued:
+            sentence(state.building == nil
+                     ? "Rien ne démarre tout seul : lance la construction ici, ou dis « Olympia, lance la fabrication »."
+                     : "Une autre construction est en cours : celle-ci pourra être lancée ensuite.")
+        case .building:
+            TimelineView(.periodic(from: .now, by: 1)) { timeline in
+                let elapsed = request.buildingSince.map { "depuis \(clock(timeline.date.timeIntervalSince($0)))" }
+                let worker = state.currentWorker.map { "au travail : \($0)" }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text([elapsed, worker].compactMap { $0 }.joined(separator: " · "))
+                        .font(.system(size: 13, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(gold)
+                    sentence("Pas de pourcentage : l'agent ne dit rien avant d'avoir fini. Limite : 15 minutes par agent.")
+                }
+            }
+        case .ready:
+            VStack(alignment: .leading, spacing: 9) {
+                sentence("A passé les contrôles automatiques. Attend ta décision.")
+                if let slug = request.slug, let notes = state.notes(forSlug: slug) {
+                    Fold(title: "Ce que l'agent dit de son travail") {
+                        Text("… " + notes)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Ink.body)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+        case .failed:
+            Text(state.failure(of: request) ?? "Aucun agent n'a produit un candidat valable. Détails dans le journal.")
+                .font(.system(size: 13))
+                .foregroundStyle(softCoral)
+                .fixedSize(horizontal: false, vertical: true)
+        case .active:
+            EmptyView()
+        }
+    }
+
+    /// The file's name on a line of its own (it can be long), then who and
+    /// when in plain words.
+    @ViewBuilder
+    private func small(_ stage: WorkshopStage) -> some View {
+        let line = facts(stage)
+        if request.slug != nil || !line.isEmpty {
+            VStack(alignment: .leading, spacing: 3) {
+                if let slug = request.slug {
+                    Text(slug)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(Ink.soft)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
+                if !line.isEmpty {
+                    Text(line)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Ink.faint)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private func facts(_ stage: WorkshopStage) -> String {
+        var parts: [String] = []
+        if let worker = request.worker { parts.append("par \(worker)") }
+        if let asked = request.requestedAt {
+            parts.append("demandé \(asked.formatted(.dateTime.day().month(.abbreviated).hour().minute()))")
+        }
+        if let duration = request.buildDuration, duration > 0 {
+            parts.append(stage == .failed ? "arrêté après \(clock(duration))" : "construit en \(clock(duration))")
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// The tools the workshop made that Olympia uses now.
+private struct ActiveTools: View {
+    var tools: [WorkshopRequest]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Fabriqués ici, actifs")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Ink.soft)
+                .padding(.bottom, 4)
+            ForEach(Array(tools.enumerated()), id: \.element.id) { index, tool in
+                if index > 0 { Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1) }
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Circle().fill(OrbLook.green.color()).frame(width: 6, height: 6)
+                        .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 3 }
+                    Text(tool.capability)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Ink.strong)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                    Spacer(minLength: 8)
+                    Text(tool.slug ?? "")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(Ink.faint)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .padding(.vertical, 7)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 5)
+        .panelCard()
+    }
+}
+
+/// The workshop's log, folded.
+private struct PanelLog: View {
+    var lines: [String]
+
+    var body: some View {
+        Fold(title: "Journal de l'atelier") {
+            Text(lines.joined(separator: "\n"))
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(Ink.soft)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 4)
     }
 }
 
