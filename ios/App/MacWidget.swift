@@ -1188,6 +1188,18 @@ final class MacShell: NSObject, NSApplicationDelegate {
             shown.place(beside: ball.dialogueRect, in: area, past: other.map { $0.frame.width + 14 } ?? 0)
         }
         shown.orderFrontRegardless()
+        clearField()
+    }
+
+    /// The workshop panel and the field can be open together (the
+    /// conversation closes the field): the panel makes way for the field,
+    /// whichever of the two opened last.
+    private func clearField() {
+        guard Self.pill.isOpen, let field = pillPanel, field.isVisible, let ball = panel,
+              let shown = floating[.workshop], shown.isVisible,
+              let area = (ball.screen ?? NSScreen.main)?.visibleFrame else { return }
+        shown.makeWay(for: field.frame.insetBy(dx: PillMetrics.margin, dy: PillMetrics.margin),
+                      ball: ball.dialogueRect, in: area)
     }
 
     /// Shows the field against the ball, or hides it.
@@ -1200,7 +1212,10 @@ final class MacShell: NSObject, NSApplicationDelegate {
         let shown = pillPanel ?? PillPanel(model: model, pill: pill, place: ball.place)
         pillPanel = shown
         shown.place(beside: ball.restRect, leading: ball.place.leading, below: ball.place.below)
-        if !shown.isVisible { shown.orderFrontRegardless() }
+        if !shown.isVisible {
+            shown.orderFrontRegardless()
+            clearField()
+        }
         if pill.wantsKeyboard {
             pill.wantsKeyboard = false
             shown.takeKeyboard()

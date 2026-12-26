@@ -641,8 +641,9 @@ Suivi des améliorations progressives. Mis à jour à chaque session de travail.
     un clic sur une réponse dans la bulle, courte ou longue, ouvre le
     panneau Conversation, et un clic sur la ligne de l'atelier ouvre
     le panneau Atelier, redessiné le même jour : cartes, texte plus
-    lisible, bouton « Activer » enfin visible ; clics réels à essayer
-    par Fred) et réglage
+    lisible, bouton « Activer » enfin visible, et il s'écarte du champ
+    quand les deux sont ouverts ; clics réels à essayer par Fred) et
+    réglage
     **« Texte seul »**, coupé par défaut, qui ouvre la session sans
     micro ; vu par images et par trois vraies sessions texte avec le
     bot (micro resté fermé), **rien à la main : pointeur, raccourci,

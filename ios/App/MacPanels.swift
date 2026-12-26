@@ -163,6 +163,26 @@ final class FloatingPanel: NSPanel {
         origin.y = min(max(origin.y, area.minY + 8), area.maxY - frame.height - 8)
         setFrameOrigin(origin)
     }
+
+    /// Moves off the field one writes in beside the ball, if the panel lies
+    /// across it. `field` is the room the field can grow into (three
+    /// lines). Above it when the screen has the room, its side toward the
+    /// ball in line with the field's; else under it; else beyond it.
+    func makeWay(for field: NSRect, ball: NSRect, in area: NSRect) {
+        guard frame.intersects(field) else { return }
+        let leading = ball.midX <= area.midX
+        var origin = frame.origin
+        let above = field.maxY + 10
+        let under = field.minY - 10 - frame.height
+        if above + frame.height <= area.maxY - 8 || under >= area.minY + 8 {
+            origin.y = above + frame.height <= area.maxY - 8 ? above : under
+            origin.x = leading ? field.minX : field.maxX - frame.width
+        } else {
+            origin.x = leading ? field.maxX + 14 : field.minX - 14 - frame.width
+        }
+        origin.x = min(max(origin.x, area.minX + 8), area.maxX - frame.width - 8)
+        setFrameOrigin(origin)
+    }
 }
 
 /// A panel's look: near-black, round corners, a thin light edge, and a
