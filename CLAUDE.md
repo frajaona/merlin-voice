@@ -19,7 +19,11 @@ app that speaks the same SmallWebRTC + RTVI contract as `static/index.html`
 (see `ios/README.md`), plus one message of its own: the `interrupt`
 client-message handled in `bot.py` (touch the orb to cut her off). It also reads and
 acts on the workshop through `/api/workshop` (same JSON as the dashboard, plus
-`POST /api/workshop/build`, added for the app). A change to the RTVI messages, the `gate-decision`
+`POST /api/workshop/build`, added for the app). The Mac app is one person's
+device (since 2026-12-26): it sends `identity` in `/api/offer` (hardcoded
+`fred` until the app can sign someone in) and the server opens a one-person
+session (`GateCore(only=…)`: typed turns are theirs, another member's voice is
+dropped); the iPad and the dashboard send none and stay shared. A change to the RTVI messages, the `gate-decision`
 reason strings or `/api/offer` must be mirrored there (`ios/OlympiaCore`).
 
 ## Read these before making changes
@@ -39,6 +43,19 @@ reason strings or `/api/offer` must be mirrored there (`ios/OlympiaCore`).
   answering a bystander).
 - Never delete or migrate `data/voices/*.npz` from test code — tests must pass
   explicit tmp paths (a module-level path once destroyed the real profile).
+- **Device MCP on the iPad Mini: mirror on = microphone off.** While Device MCP
+  mirrors the screen, iOS feeds the app digital silence (measured 25/12, see
+  `docs/DECISIONS.md`). Device MCP's screenshots and taps need the mirror, so
+  anything that involves sound goes through the app's own debug remote
+  instead: launch with `OLYMPIA_TEST_REMOTE=1`, then `tools/olympia_remote.py`
+  (`state`, `screenshot`, `levels`, `say`, `tap`… over Wi-Fi, mirror off,
+  microphone alive; see `ios/README.md`). Keep the mirror for what only it can
+  show (real touches, Metal orbs), with no audio verdict. A session that ran
+  under the mirror stays deaf after it stops (measured 26/12); the app now
+  reopens its session by itself when a capture ends, but after any mirror
+  stop it, **check that the microphone hears again** (`levels`, or relaunch
+  the app), and say so. Full rules:
+  `/Users/fred/Developer/ai/personal-dex/AGENTS.md`, section "Device MCP".
 
 ## Ops
 

@@ -90,6 +90,20 @@ def _enrolled_names() -> set:
     return {p.stem for p in VOICES_DIR.glob("*.npz")}
 
 
+def session_identity(value) -> str | None:
+    """The `identity` of /api/offer: the one enrolled person a session is
+    opened for (the Mac app, one person's device), or None for a shared
+    device (iPad, dashboard), where the voice says who speaks. A name that
+    is not a member of the household is refused — never a session for
+    nobody that would then answer everybody."""
+    if value is None or value == "":
+        return None
+    name = str(value).strip().lower()
+    if name not in _enrolled_names():
+        raise HTTPException(status_code=404, detail=f"personne inconnue : {name}")
+    return name
+
+
 stop_router = APIRouter(prefix="/api", dependencies=[Depends(require_token)])
 
 

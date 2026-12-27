@@ -11,6 +11,9 @@ struct LinkConfig: Equatable {
     /// False for a text-only session: no microphone track is offered, so the
     /// microphone is never opened and its permission never asked.
     var mic = true
+    /// The one family member the session is opened for (`DeviceIdentity`);
+    /// nil for a shared device, where the server tells voices apart.
+    var identity: String? = nil
 }
 
 /// One WebRTC session with the bot, speaking exactly what
@@ -117,7 +120,7 @@ final class WebRTCLink: NSObject {
         guard self.pc === pc, let local = pc.localDescription else { throw CancellationError() }
 
         let answer = try await api.offer(base: config.base, token: config.token,
-                                         sdp: local.sdp, type: "offer", lang: config.lang)
+                                         sdp: local.sdp, type: "offer", lang: config.lang, identity: config.identity)
         guard self.pc === pc else { throw CancellationError() }
         do {
             try await pc.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: answer.sdp))
@@ -232,6 +235,27 @@ final class WebRTCLink: NSObject {
                 if stat.type == "inbound-rtp" { voice = max(voice, level) }
             }
             SoundLevel.shared.set(mic: SoundLevel.shaped(mic, gain: 1.7), voice: SoundLevel.shaped(voice, gain: 1.0))
+        }
+    }
+
+    /// The connection's counters for the microphone (`mic`) and Olympia's
+    /// voice (`voice`): level now, energy and duration since the session
+    /// opened. Empty without a session; no `mic` in a text-only one.
+    func rawAudio() async -> [String: [String: Double]] {
+        guard let pc else { return [:] }
+        return await withCheckedContinuation { continuation in
+            pc.statistics { report in
+                var result: [String: [String: Double]] = [:]
+                for stat in report.statistics.values where stat.values["kind"] as? String == "audio" {
+                    guard stat.type == "media-source" || stat.type == "inbound-rtp" else { continue }
+                    var numbers: [String: Double] = [:]
+                    for (name, key) in [("level", "audioLevel"), ("energy", "totalAudioEnergy"), ("duration", "totalSamplesDuration")] {
+                        if let value = (stat.values[key] as? NSNumber)?.doubleValue { numbers[name] = value }
+                    }
+                    result[stat.type == "media-source" ? "mic" : "voice"] = numbers
+                }
+                continuation.resume(returning: result)
+            }
         }
     }
 

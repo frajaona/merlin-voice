@@ -674,3 +674,99 @@ final class WorkshopTests: XCTestCase {
         XCTAssertNil(state.failure(of: state.requests[1]))
     }
 }
+
+final class RemoteHTTPTests: XCTestCase {
+    private func parse(_ text: String) -> RemoteRequest.Parsed { RemoteRequest.parse(Data(text.utf8)) }
+
+    func testParsesAGetWithQueryAndHeaders() {
+        guard case .request(let request) = parse("GET /levels?seconds=5&x=a%20b HTTP/1.1\r\nHost: ipad:7861\r\nAuthorization: Bearer abc\r\n\r\n") else {
+            return XCTFail("not parsed")
+        }
+        XCTAssertEqual(request.method, "GET")
+        XCTAssertEqual(request.path, "/levels")
+        XCTAssertEqual(request.query, ["seconds": "5", "x": "a b"])
+        XCTAssertEqual(request.headers["host"], "ipad:7861")
+        XCTAssertTrue(request.body.isEmpty)
+    }
+
+    func testWaitsForTheWholeBody() {
+        let head = "POST /say HTTP/1.1\r\nContent-Length: 12\r\n\r\n"
+        XCTAssertEqual(parse("POST /say HTTP/1.1\r\nContent-Le"), .incomplete)
+        XCTAssertEqual(parse(head + "Bonjour"), .incomplete)
+        guard case .request(let request) = parse(head + "Bonjour à toi, et le reste est ignoré") else {
+            return XCTFail("not parsed")
+        }
+        // 12 bytes: « à » takes two.
+        XCTAssertEqual(request.text, "Bonjour à t")
+    }
+
+    func testReadsAJSONBodyAndFlags() {
+        let body = #"{"orbStyle":"fluid","orbLarge":true}"#
+        guard case .request(let request) = parse("post /settings?on=0&loud=yes HTTP/1.1\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)") else {
+            return XCTFail("not parsed")
+        }
+        XCTAssertEqual(request.method, "POST")
+        XCTAssertEqual(request.object?["orbStyle"] as? String, "fluid")
+        XCTAssertEqual(request.object?["orbLarge"] as? Bool, true)
+        XCTAssertEqual(request.flag("on"), false)
+        XCTAssertEqual(request.flag("loud"), true)
+        XCTAssertNil(request.flag("absent"))
+    }
+
+    func testRefusesWhatIsNotARequest() {
+        XCTAssertEqual(parse("bonjour\r\n\r\n"), .invalid)
+        XCTAssertEqual(parse("GET state HTTP/1.1\r\n\r\n"), .invalid)
+        XCTAssertEqual(parse("GET /state HTTP/1.1\r\nsans deux-points\r\n\r\n"), .invalid)
+        XCTAssertEqual(parse("POST /say HTTP/1.1\r\nContent-Length: -4\r\n\r\n"), .invalid)
+        XCTAssertEqual(parse("POST /say HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n"), .invalid)
+        // A head that never ends is cut off, not kept forever.
+        XCTAssertEqual(RemoteRequest.parse(Data(repeating: 65, count: 20_000)), .invalid)
+    }
+
+    func testOnlyTheExactTokenOpens() {
+        func request(_ authorization: String?) -> RemoteRequest {
+            RemoteRequest(method: "GET", path: "/state", headers: authorization.map { ["authorization": $0] } ?? [:])
+        }
+        XCTAssertTrue(request("Bearer s3cret").isAuthorized(token: "s3cret"))
+        XCTAssertTrue(request("bearer s3cret").isAuthorized(token: "s3cret"))
+        XCTAssertFalse(request("Bearer s3cre").isAuthorized(token: "s3cret"))
+        XCTAssertFalse(request("Bearer s3cret!").isAuthorized(token: "s3cret"))
+        XCTAssertFalse(request("s3cret").isAuthorized(token: "s3cret"))
+        XCTAssertFalse(request(nil).isAuthorized(token: "s3cret"))
+        // An app without a token answers nobody.
+        XCTAssertFalse(request("Bearer ").isAuthorized(token: ""))
+        XCTAssertFalse(request("Bearer").isAuthorized(token: ""))
+    }
+
+    func testAnswersAreWholeAndClosed() {
+        let response = RemoteResponse.failure(401, "non")
+        let text = String(decoding: response.serialized(), as: UTF8.self)
+        XCTAssertTrue(text.hasPrefix("HTTP/1.1 401 Unauthorized\r\n"))
+        XCTAssertTrue(text.contains("Content-Length: \(response.body.count)\r\n"))
+        XCTAssertTrue(text.contains("Connection: close\r\n\r\n{"))
+        XCTAssertEqual(RemoteResponse.png(Data([1, 2, 3])).contentType, "image/png")
+    }
+}
+
+final class MicSilenceTests: XCTestCase {
+    func testEnergyThatDoesNotMoveIsDigitalSilence() {
+        // As measured under the mirror: 5 s of duration, not one digit of energy.
+        XCTAssertEqual(MicSilence.isDigital(from: ["energy": 0, "duration": 12.0], to: ["energy": 0, "duration": 17.04]), true)
+        // Deaf after having heard: the total stays where it was.
+        XCTAssertEqual(MicSilence.isDigital(from: ["energy": 0.0031, "duration": 40], to: ["energy": 0.0031, "duration": 42]), true)
+    }
+
+    func testAQuietRoomIsNotSilence() {
+        XCTAssertEqual(MicSilence.isDigital(from: ["energy": 0.0031, "duration": 40], to: ["energy": 0.0031000001, "duration": 42]), false)
+        XCTAssertEqual(MicSilence.isDigital(from: ["energy": 0, "duration": 0], to: ["energy": 2.5e-4, "duration": 5.1]), false)
+    }
+
+    func testCannotTellWithoutAMicrophoneOrWithoutTime() {
+        XCTAssertNil(MicSilence.isDigital(from: nil, to: ["energy": 0, "duration": 5]))
+        XCTAssertNil(MicSilence.isDigital(from: ["energy": 0, "duration": 5], to: nil))
+        XCTAssertNil(MicSilence.isDigital(from: ["level": 0], to: ["level": 0]))
+        // The counters did not advance: the track is not running.
+        XCTAssertNil(MicSilence.isDigital(from: ["energy": 0, "duration": 5], to: ["energy": 0, "duration": 5.2]))
+        XCTAssertNil(MicSilence.isDigital(from: ["energy": 0, "duration": 5], to: ["energy": 0, "duration": 5.8], atLeast: 1))
+    }
+}

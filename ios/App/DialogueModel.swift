@@ -2,6 +2,7 @@ import Foundation
 import Network
 import Observation
 import OlympiaCore
+import os
 
 /// What the person chose, kept across launches. The token is in the Keychain.
 @MainActor
@@ -12,7 +13,8 @@ final class AppSettings {
     /// Session language, `fr` or `en`: sent with the offer, the server builds
     /// the whole pipeline for it.
     var lang: String { didSet { defaults.set(lang, forKey: "lang") } }
-    /// Enrolled first name typed turns are attributed to (optional).
+    /// Enrolled first name typed turns are attributed to (optional). Unused on
+    /// the Mac, which speaks for one person: `DeviceIdentity`.
     var speaker: String { didSet { defaults.set(speaker, forKey: "speaker") } }
     /// Typed questions answered out loud, or only in the thread.
     var speakReplies: Bool { didSet { defaults.set(speakReplies, forKey: "speakReplies") } }
@@ -122,6 +124,9 @@ final class DialogueModel {
     private var noteTask: Task<Void, Never>?
     /// The voice was cut by a touch on the orb; it returns with the next answer.
     private var cutUntilQuiet = false
+    /// Checks the microphone after a screen capture (`screenCaptureChanged`).
+    private var captureTask: Task<Void, Never>?
+    private static let captureLog = Logger(subsystem: "com.merlin.olympia", category: "capture")
     /// Called each time a session comes up (the Mac's pill sends what waited).
     var onLinkUp: (@MainActor () -> Void)?
 
@@ -202,7 +207,8 @@ final class DialogueModel {
     // MARK: Link
 
     private func config(_ base: URL) -> LinkConfig {
-        LinkConfig(base: base, token: settings.token, lang: settings.lang, mic: !settings.textOnly)
+        LinkConfig(base: base, token: settings.token, lang: settings.lang, mic: !settings.textOnly,
+                   identity: DeviceIdentity.current)
     }
 
     func connect() {
@@ -221,8 +227,11 @@ final class DialogueModel {
     /// until the next touch on the orb or the next opening of the app.
     func connectOnLaunch() {
         #if DEBUG
-        // A launch that sets test switches decides for itself.
-        guard !ProcessInfo.processInfo.environment.keys.contains(where: { $0.hasPrefix("OLYMPIA_TEST_") }) else { return }
+        // A launch that sets test switches decides for itself. The remote
+        // alone changes nothing to the launch: the app opens as it always does.
+        guard !ProcessInfo.processInfo.environment.keys.contains(where: {
+            $0.hasPrefix("OLYMPIA_TEST_") && $0 != "OLYMPIA_TEST_REMOTE"
+        }) else { return }
         #endif
         guard settings.autoConnect, settings.isConfigured, !wantsLink, dialogue.orb == .offline else { return }
         connect()
@@ -346,6 +355,12 @@ final class DialogueModel {
 
     // MARK: Talking to the bot
 
+    /// Who typed turns are attributed to: the device's one identity, or on a
+    /// shared device the first name in Settings (optional).
+    private var writer: String {
+        DeviceIdentity.current ?? settings.speaker.trimmingCharacters(in: .whitespaces)
+    }
+
     func send(_ text: String) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, dialogue.isConnected else { return }
@@ -353,7 +368,7 @@ final class DialogueModel {
         link.send(RTVI.chat(
             text: text,
             speak: (settings.textOnly || settings.speakReplies) && soundOn,
-            speaker: settings.speaker.trimmingCharacters(in: .whitespaces),
+            speaker: writer,
             id: "chat-\(Int(Date().timeIntervalSince1970 * 1000))"))
         dialogue.typed(text, now: Date())
         refresh()
@@ -361,8 +376,7 @@ final class DialogueModel {
 
     /// "Olympia chut" as a button: privacy hold for the current exchange.
     func hush() {
-        let typed = settings.speaker.trimmingCharacters(in: .whitespaces)
-        guard let speaker = dialogue.lastSpeaker ?? (typed.isEmpty ? nil : typed) else {
+        guard let speaker = DeviceIdentity.current ?? dialogue.lastSpeaker ?? (writer.isEmpty ? nil : writer) else {
             return show("Aucun échange en cours à arrêter")
         }
         call("/api/stop", body: ["speaker": speaker]) { json in
@@ -401,6 +415,47 @@ final class DialogueModel {
             guard !Task.isCancelled else { return }
             self?.note = nil
         }
+    }
+
+    // MARK: Screen capture
+
+    /// The live session's own audio counters (`WebRTCLink.rawAudio`).
+    func rawAudio() async -> [String: [String: Double]] { await link.rawAudio() }
+
+    /// The screen started or stopped being mirrored or recorded.
+    ///
+    /// While it is mirrored, iOS hands the app silence in place of the
+    /// microphone, and the session stays deaf once the mirror has stopped:
+    /// only a new session hears again (measured 2026-12-26). So when a
+    /// capture ends, listen to the microphone's counters for a moment, and
+    /// if they have not moved, reopen the session. Nothing is done while
+    /// the capture runs: a new session would be just as deaf.
+    func screenCaptureChanged(_ captured: Bool) {
+        captureTask?.cancel()
+        guard !captured else { return }
+        captureTask = Task { [weak self] in
+            // The audio route settles first.
+            try? await Task.sleep(for: .seconds(1))
+            guard let self, !Task.isCancelled, self.hearsThroughMic else { return }
+            let before = await self.link.rawAudio()["mic"]
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, self.hearsThroughMic else { return }
+            let after = await self.link.rawAudio()["mic"]
+            guard MicSilence.isDigital(from: before, to: after, atLeast: 1) == true else { return }
+            // Not in the middle of an answer: a typed turn may be running.
+            for _ in 0..<120 where self.dialogue.isWorking || self.dialogue.orb == .speaking {
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            guard !Task.isCancelled, self.hearsThroughMic else { return }
+            Self.captureLog.notice("OLYMPIA capture ended, microphone silent: session reopened")
+            self.show("Micro coupé par la recopie d’écran : session rouverte")
+            self.connect()
+        }
+    }
+
+    /// A session is up and its microphone is meant to be heard.
+    private var hearsThroughMic: Bool {
+        wantsLink && dialogue.isConnected && micOn && activeConfig?.mic == true
     }
 
     // MARK: Housekeeping
@@ -579,8 +634,11 @@ final class DialogueModel {
     ///     OLYMPIA_TEST_BALL_CLICK_AFTER=1,3  Mac: click the ball at those times after launch
     ///     OLYMPIA_TEST_PILL_HOVER=ball       Mac: the pointer is on the ball, near the bubble (near), on it (bubble) or on its cross (close), until it really moves there
     ///     OLYMPIA_TEST_EVENTS=1              every event of the server on the error output
+    ///     OLYMPIA_TEST_REMOTE=1              pilot the app over the network for this launch (port 7861, or the port given):
+    ///                                        state, picture, levels, actions, with no screen mirror (`DebugRemote.swift`)
     func applyTestHooks(_ environment: [String: String] = ProcessInfo.processInfo.environment) {
         applyPreviewHooks(environment)
+        DebugRemote.shared.start(model: self, environment: environment)
         Self.logsEvents = environment["OLYMPIA_TEST_EVENTS"] == "1"
         _ = Self.launched
         if environment["OLYMPIA_TEST_THREAD"] == "1" {

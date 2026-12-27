@@ -30,6 +30,7 @@ from dashboard_api import (
     register_session,
     require_token,
     router as workshop_router,
+    session_identity,
     stop_router,
     unregister_session,
 )
@@ -441,7 +442,10 @@ class EchoAwareMinWordsStrategy(MinWordsUserTurnStartStrategy):
         return await super()._handle_transcription(frame)
 
 
-async def run_bot(webrtc_connection: SmallWebRTCConnection, lang: str = "fr"):
+async def run_bot(webrtc_connection: SmallWebRTCConnection, lang: str = "fr",
+                  identity: str | None = None):
+    # identity: the one enrolled person this session is opened for (the Mac
+    # app); None = shared device, the gate tells the household's voices apart.
     profile = lang_profile.get(lang)
     transport = SmallWebRTCTransport(
         webrtc_connection=webrtc_connection,
@@ -467,7 +471,8 @@ async def run_bot(webrtc_connection: SmallWebRTCConnection, lang: str = "fr"):
     )
 
     session_id = f"{datetime.datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
-    logger.info(f"session started: {session_id} (lang={profile.code})")
+    logger.info(f"session started: {session_id} (lang={profile.code}"
+                + (f", identity={identity}" if identity else "") + ")")
 
     def _log_filtered(text: str):
         """Rejected utterances keep feeding the STT test set, marked as such."""
@@ -551,7 +556,8 @@ async def run_bot(webrtc_connection: SmallWebRTCConnection, lang: str = "fr"):
     # their own rejections with a "[filtré: …]" prefix.
     wake_state = WakeState() if RAW_WAKE else None
     stop_state = StopState() if RAW_WAKE else None
-    gate_core = GateCore(HouseholdProfiles(), last_bot, wake_state=wake_state, profile=profile)
+    gate_core = GateCore(HouseholdProfiles(), last_bot, wake_state=wake_state, profile=profile,
+                         only=identity)
     voice_gate = VoiceGate(core=gate_core, log_fn=_log_filtered)
 
     stages = [transport.input()]
@@ -673,8 +679,11 @@ async def run_bot(webrtc_connection: SmallWebRTCConnection, lang: str = "fr"):
         # Dashboard/app typed chat fails closed to "family" when no explicit
         # speaker or verified voice activator is present, so household members
         # typing in the app cannot inherit Fred's private OpenClaw/Brain scope.
+        # A session opened for one person: what is typed there is theirs,
+        # whatever name the message carries.
         llm.merlin_speaker = (
-            data.get("speaker")
+            identity
+            or data.get("speaker")
             or gate_core.activator
             or os.getenv("MERLIN_DASHBOARD_SPEAKER", "family")
         )
@@ -771,6 +780,9 @@ async def index():
 @app.post("/api/offer", dependencies=[Depends(require_token)])
 async def offer(request: dict, background_tasks: BackgroundTasks):
     pc_id = request.get("pc_id")
+    # A one-person session (Mac app): refused here, before any connection
+    # exists, when the name is not an enrolled member of the household.
+    identity = session_identity(request.get("identity"))
 
     if pc_id and pc_id in pcs_map:
         connection = pcs_map[pc_id]
@@ -791,7 +803,7 @@ async def offer(request: dict, background_tasks: BackgroundTasks):
 
         # Session language from the dashboard toggle; anything unknown → French.
         lang = lang_profile.get(request.get("lang")).code
-        background_tasks.add_task(run_bot, connection, lang)
+        background_tasks.add_task(run_bot, connection, lang, identity)
 
     answer = connection.get_answer()
     pcs_map[answer["pc_id"]] = connection

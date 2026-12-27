@@ -110,9 +110,12 @@ final class ServerAPI: NSObject, URLSessionDelegate, @unchecked Sendable {
 
     // MARK: Requests
 
-    func offer(base: URL, token: String, sdp: String, type: String, lang: String) async throws -> Answer {
-        let json = try await post(base: base, path: "/api/offer", token: token,
-                                  body: ["sdp": sdp, "type": type, "pc_id": NSNull(), "lang": lang])
+    func offer(base: URL, token: String, sdp: String, type: String, lang: String, identity: String?) async throws -> Answer {
+        var body: [String: Any] = ["sdp": sdp, "type": type, "pc_id": NSNull(), "lang": lang]
+        // A session for one person: the server answers that voice only, and
+        // what is typed is theirs. An unknown name is refused (404).
+        if let identity { body["identity"] = identity }
+        let json = try await post(base: base, path: "/api/offer", token: token, body: body)
         guard let answerSDP = json["sdp"] as? String, let answerType = json["type"] as? String else {
             throw LinkError.negotiation("réponse inattendue du serveur")
         }

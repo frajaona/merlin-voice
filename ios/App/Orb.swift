@@ -504,6 +504,13 @@ final class SoundLevel: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// The two levels as they are now, 0…1 (debug remote).
+    func current() -> (mic: Double, voice: Double) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (mic, voice)
+    }
+
     /// Loudest levels since the last call (test logging).
     func drainPeaks() -> (mic: Double, voice: Double) {
         lock.lock()

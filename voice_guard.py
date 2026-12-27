@@ -482,6 +482,12 @@ class GateCore:
     - Utterances < VERIFY_MIN_SECS can't be reliably verified: they pass
       inside an exchange, and at activation they get a lenient identity bar.
     - Embedding extraction failure fails open — never lock the household out.
+    - `only` (a session opened for one person: the Mac app, 2026-12-26): the
+      voices are still told apart against every profile, but only that
+      person's opens an exchange, lifts the hold or is enrolled. Another
+      member's voice is dropped — never answered under the session's name.
+      Stops stay open to any voice, and an unverifiable voice still passes
+      unattributed, as everywhere else.
     """
 
     def __init__(
@@ -498,9 +504,11 @@ class GateCore:
         question_secs: float = QUESTION_SECS,
         wake_state=None,  # wake_word.WakeState — raw-audio wake channel
         profile: lang_profile.LangProfile = lang_profile.FR,
+        only: str | None = None,
         now=time.monotonic,
     ):
         self.household = household
+        self.only = only
         self._last_bot = last_bot
         self._wake_state = wake_state
         # Word lists of the session's language (wake exclusions, stop words,
@@ -566,6 +574,15 @@ class GateCore:
                 f"voix ambiguë ({name} {sim:.2f} / autre profil {second:.2f})"
             )
         return name, sim, None
+
+    def _foreign(self, name: str | None, sim) -> bool:
+        """In a one-person session: is this voice another member's? From the
+        short-wake bar up, the lowest score at which a name is ever bound.
+        Below it the voice is nobody's, and the usual rules drop it."""
+        return (
+            self.only is not None and name is not None and name != self.only
+            and sim is not None and sim >= min(self._threshold, SHORT_WAKE_SIM)
+        )
 
     def _is_activator_lenient(self, embedding) -> bool:
         """Short-utterance identity check against the activator, at the
@@ -705,6 +722,12 @@ class GateCore:
             )
             return False, HOLD_REASON
         name, sim, ambiguous = self._identify(embedding)
+        if self._foreign(name, sim):
+            logger.info(
+                f"VoiceGate: éveil sous privé refusé — voix de {name}, "
+                f"session de {self.only}"
+            )
+            return False, HOLD_REASON
         if name is None or sim is None or sim < self._threshold:
             logger.info(
                 "VoiceGate: éveil sous privé refusé — "
@@ -779,8 +802,15 @@ class GateCore:
         # Enrollment session: unmatched voices are the enrollee — and so is a
         # voice whose best match is the half-built pending profile itself.
         pending = self.household.pending_name()
+        if self.only is not None and pending != self.only:
+            pending = None  # someone else's enrollment: not in this session
         if pending and (name == pending or not (known and verified)):
             return self._handle_enrollment(pending, words, embedding, duration)
+
+        # One-person session: another member's voice is never answered here,
+        # with or without the wake word, inside an exchange or not.
+        if self._foreign(name, sim):
+            return False, f"session de {self.only} — voix de {name} (sim={sim:.2f})"
 
         # Mid-exchange: is this the activator continuing?
         if self.activator is not None and attentive:

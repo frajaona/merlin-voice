@@ -43,12 +43,18 @@ struct SettingsSheet: View {
                         Text("English").tag("en")
                     }
                     Toggle("Réponses écrites dites à voix haute", isOn: $settings.speakReplies)
-                    TextField("Prénom enregistré (facultatif)", text: $settings.speaker)
-                        .verbatimEntry()
+                    if let name = DeviceIdentity.displayName {
+                        LabeledContent("Identité", value: name)
+                    } else {
+                        TextField("Prénom enregistré (facultatif)", text: $settings.speaker)
+                            .verbatimEntry()
+                    }
                 } header: {
                     Text("Dialogue")
                 } footer: {
-                    Text("Le prénom attribue tes messages écrits et sert au bouton Chut quand personne n'a encore parlé.")
+                    Text(DeviceIdentity.displayName.map {
+                        "Ce Mac parle pour une seule personne de la famille : \($0). Les sessions s'ouvrent à ce nom, ce qui est écrit ici lui est attribué, le bouton Chut aussi, et Olympia n'y répond qu'à sa voix. L'identité est fixe pour l'instant, en attendant de pouvoir s'identifier dans l'app."
+                    } ?? "Le prénom attribue tes messages écrits et sert au bouton Chut quand personne n'a encore parlé.")
                 }
 
                 Section {

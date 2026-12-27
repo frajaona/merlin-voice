@@ -31,6 +31,7 @@ struct OlympiaApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     model.workshop.setVisible(phase == .active)
                 }
+                .modifier(CaptureWatch(model: model))
         }
         #endif
     }
@@ -62,6 +63,21 @@ struct OlympiaApp: App {
     }
     #endif
 }
+
+#if os(iOS)
+/// Tells the model when the screen starts or stops being mirrored or
+/// recorded: a mirror silences the microphone (`screenCaptureChanged`).
+private struct CaptureWatch: ViewModifier {
+    let model: DialogueModel
+    @Environment(\.isSceneCaptured) private var isSceneCaptured
+
+    func body(content: Content) -> some View {
+        content.onChange(of: isSceneCaptured) { _, captured in
+            model.screenCaptureChanged(captured)
+        }
+    }
+}
+#endif
 
 #if os(macOS)
 /// The window's menus: Réglages… (⌘,), the orb's animation (⌘1 to ⌘6), and

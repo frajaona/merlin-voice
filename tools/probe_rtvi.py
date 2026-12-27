@@ -12,7 +12,8 @@ Usage (bot must be running): venv/bin/python tools/probe_rtvi.py [speech.wav | "
   audio_response=false) and expects a silent bot-llm-text reply
 A test utterance: say -v Thomas "Olympia, quelle heure est-il ?" -o /tmp/u.wav --data-format=LEI16@16000
 Session language: MERLIN_PROBE_LANG=en (default fr) — sent as `lang` in the
-offer body, like the dashboard toggle.
+offer body, like the dashboard toggle. MERLIN_PROBE_IDENTITY=fred opens a
+one-person session, like the Mac app (`identity` in the offer body).
 """
 import os
 import asyncio
@@ -123,6 +124,8 @@ async def main():
         data=json.dumps({
             "sdp": pc.localDescription.sdp, "type": pc.localDescription.type,
             "lang": os.getenv("MERLIN_PROBE_LANG", "fr"),
+            # A one-person session, like the Mac app (an unknown name: HTTP 404).
+            **({"identity": os.environ["MERLIN_PROBE_IDENTITY"]} if os.getenv("MERLIN_PROBE_IDENTITY") else {}),
         }).encode(),
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {TOKEN}"},
     )

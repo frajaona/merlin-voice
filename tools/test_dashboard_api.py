@@ -253,6 +253,34 @@ def test_stop_endpoint():
     print("ok: /api/stop endpoint (scoped per enrolled person)")
 
 
+def test_session_identity():
+    """The `identity` of /api/offer: an enrolled member, or nobody."""
+    from fastapi import HTTPException
+
+    real = dashboard_api.VOICES_DIR
+    with tempfile.TemporaryDirectory() as tmp:
+        dashboard_api.VOICES_DIR = Path(tmp)  # never data/voices
+        try:
+            (Path(tmp) / "fred.npz").touch()
+            (Path(tmp) / "fred.npz.bak-20260822").touch()
+            # Shared device: no identity sent.
+            assert dashboard_api.session_identity(None) is None
+            assert dashboard_api.session_identity("") is None
+            # An enrolled member, as typed or as shown.
+            assert dashboard_api.session_identity("fred") == "fred"
+            assert dashboard_api.session_identity(" Fred ") == "fred"
+            # Anyone else is refused: no session for nobody.
+            for intruder in ("camille", "family", "fred.npz", "../fred", 42, ["fred"]):
+                try:
+                    dashboard_api.session_identity(intruder)
+                    assert False, f"accepted {intruder!r}"
+                except HTTPException as e:
+                    assert e.status_code == 404
+        finally:
+            dashboard_api.VOICES_DIR = real
+    print("ok: session identity (/api/offer)")
+
+
 def test_resume_endpoint():
     """POST /api/resume: lifts the privacy hold of every held session."""
 
@@ -323,6 +351,7 @@ if __name__ == "__main__":
     test_dismiss()
     test_build()
     test_stop_endpoint()
+    test_session_identity()
     test_resume_endpoint()
     test_sonos_refresh()
     print("all dashboard_api tests passed")

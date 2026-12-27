@@ -106,6 +106,73 @@ en `…-metal.png`, sur fond transparent.
 (avec `OLYMPIA_TEST_CUT_AFTER=1.5` : réponse à voix haute, coupée après 1,5 s) ;
 `OLYMPIA_TEST_CONNECT=0` enregistre serveur et token sans se connecter.
 
+## Piloter l'app sans recopie d'écran (builds Debug)
+
+Device MCP voit et touche l'iPad par une recopie d'écran, et pendant la recopie
+iOS ne donne plus à l'app que du silence à la place du micro. Pour regarder et
+piloter l'app **micro vivant**, elle écoute elle-même sur le réseau de la maison,
+le temps d'un lancement (`App/DebugRemote.swift`) :
+
+    xcrun devicectl device process launch --device "iPad Mini" --terminate-existing \
+      --environment-variables '{"OLYMPIA_TEST_REMOTE":"1"}' com.merlin.olympia
+
+`OLYMPIA_TEST_REMOTE=1` : port 7861 (ou le port donné). Ce lancement-là se
+connecte comme un lancement normal. L'iPad doit être déverrouillé pour le
+lancement ; un lancement sans la variable referme le port. Depuis le Mac :
+
+    tools/olympia_remote.py state                  # boule, session, micro, niveaux, réglages
+    tools/olympia_remote.py screenshot /tmp/o.png  # l'image que l'app prend d'elle-même
+    tools/olympia_remote.py levels 5               # micro et voix sur 5 s ; micSilent = silence numérique
+    tools/olympia_remote.py thread 10              # dernières entrées de la conversation
+    tools/olympia_remote.py tap                    # ce que fait un doigt sur la boule
+    tools/olympia_remote.py say "Quelle heure est-il ?"
+    tools/olympia_remote.py post "/sheet?name=settings"
+    tools/olympia_remote.py post /settings '{"orbStyle":"fluid"}'
+    tools/olympia_remote.py post /preview '{"STATE":"speaking","AMPLITUDE":0.8}'
+    tools/olympia_remote.py get /                  # tout ce qu'elle sait faire
+
+- **Adresse** : `iPad-Mini.local` par défaut (`--host`, `OLYMPIA_REMOTE_HOST`).
+  L'app écrit aussi ses adresses dans le journal de l'appareil quand elle se met
+  à écouter (`OLYMPIA remote listening port=… addresses=…`).
+- **Token** : celui du serveur (`data/auth-token`), en `Authorization: Bearer`.
+  Sans lui, 401 ; une app sans token ne répond à personne. HTTP en clair sur le
+  Wi-Fi de la maison, builds Debug seulement.
+- **L'outil passe par `/usr/bin/curl`** : un Python lancé depuis une app qui n'a
+  pas l'accès « Réseau local » de macOS reçoit « No route to host ».
+- **Une réponse à voix haute sort du haut-parleur de l'iPad.** Pour un tour
+  d'essai silencieux : `post "/sound?on=0"` avant, `post "/sound?on=1"` après.
+- **`levels`** : `micSilent: true` = l'énergie du micro n'a pas bougé d'un
+  chiffre pendant que la durée avançait. Une pièce ne donne jamais ça : c'est la
+  recopie d'écran (ou un micro coupé par le système). `micSilent: false` et une
+  énergie non nulle = le micro entend. `state` dit aussi `screenCaptured: true`
+  tant que l'écran est recopié.
+- **Après une recopie, la session reste sourde** : recopie arrêtée, le micro
+  rend toujours zéro (mesuré 30 s après). Il revient quand la session est
+  rouverte. **L'app le fait seule** (tous les builds, iPhone et iPad) : quand la
+  recopie ou l'enregistrement de l'écran s'arrête, elle écoute les compteurs du
+  micro 3 s, et s'ils n'ont pas bougé elle rouvre sa session
+  (`DialogueModel.screenCaptureChanged`, `MicSilence` dans `OlympiaCore`). Vérifier
+  quand même par `levels` ; à la main : `disconnect` puis `connect`, ou relancer
+  l'app. Pendant une session, iOS refuse de démarrer la recopie (« On a Call ») :
+  `disconnect` d'abord.
+- **Limites** : les actions vont au modèle (`orbTapped()`, `send`…), pas à
+  l'écran : où tombe un doigt et ce qu'un vrai toucher atteint se vérifient
+  encore avec la recopie (et alors sans verdict sur le son). L'image est
+  redessinée par l'app couche par couche : tout ce que SwiftUI dessine y est,
+  **pas ce que Metal dessine (verre fluide, bulle irisée) ni les flous**.
+  Rien quand l'app est en arrière-plan ou l'iPad verrouillé (409).
+
+## Mac : une seule identité
+
+L'iPad est l'appareil de la famille : la voix dit qui parle. Le Mac est celui
+d'une personne : `DeviceIdentity` (`App/Platform.swift`) vaut `fred` sur Mac, en
+dur en attendant de pouvoir s'identifier dans l'app, et `nil` sur iPhone et iPad.
+Sur Mac, l'offre porte `identity`, les messages écrits et le bouton Chut sont à
+ce nom, les Réglages montrent « Identité : Fred » à la place du champ Prénom, et
+le serveur n'y répond qu'à cette voix (`docs/DECISIONS.md` 26/12). Un nom qui
+n'est pas un profil de `data/voices/` est refusé par le serveur (404).
+`OLYMPIA_TEST_IDENTITY=<nom>` (builds Debug, Mac) change l'identité pour un lancement.
+
 ## Mac : écrire à la boule, mode Texte seul
 
 Réglages → « Boule flottante » → « Texte seul » (ou menu du point), coupé par

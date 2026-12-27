@@ -494,6 +494,25 @@ Suivi des améliorations progressives. Mis à jour à chaque session de travail.
   Olympia liste les playlists, dit qu'il y en a 60 et cherche par nom. Rien essayé à la voix ;
   le correctif de l'annonce servira à la prochaine construction. Voir `docs/DECISIONS.md`
   2026-12-26.
+- **2026-12-26** — **App Olympia : pilotage à distance des builds Debug, sans recopie d'écran
+  (`ios/App/DebugRemote.swift`, `tools/olympia_remote.py`)** — Device MCP coupe le micro de
+  l'iPad tant qu'il recopie l'écran, et Fred garde l'iPad en Wi-Fi (le « Camera Mode » de
+  Device MCP est en USB seulement). Lancée avec `OLYMPIA_TEST_REMOTE=1`, l'app répond sur le
+  port 7861 au token du serveur : état, image qu'elle prend d'elle-même, niveaux micro / voix
+  (`micSilent`), conversation, et les gestes (boule, texte, feuilles, réglages, aperçus).
+  Aucun changement serveur. Vérifié sur l'iPad mini en Wi-Fi, recopie arrêtée : micro vivant,
+  tour écrit silencieux, images. **Limites** : pas de vrai toucher ; ce que Metal dessine
+  (verre fluide, bulle) manque à l'image. **Contre-épreuve** : recopie en marche, micro à zéro
+  exact ; recopie arrêtée, la session **reste sourde** jusqu'à sa réouverture. **L'app rouvre
+  donc sa session seule quand une recopie s'arrête et que le micro est muet** (tous les builds,
+  iPhone et iPad ; un cycle vérifié sur l'iPad mini). Voir `ios/README.md` et
+  `docs/DECISIONS.md` 2026-12-26.
+- **2026-12-27** — **Surveillance OAuth `gog` dans `ops/check-ai-stack.sh`** :
+  `com.merlin.monitor` vérifie désormais `gog auth list --check --json --no-input`
+  (cache 60 min si ok, 15 min si KO, dans `/tmp/merlin-gog.state`) et alerte sur
+  token invalide ou âge ≥ `MERLIN_GOG_MAX_AGE_HOURS` (défaut `144` h = 6 j, soit
+  ~24 h avant l'expiration 7 j du mode Testing GCP ; `0` pour désactiver l'âge).
+  Voir `docs/DECISIONS.md` 2026-12-27.
 
 ## À faire (par ordre de valeur estimée)
 
@@ -643,8 +662,14 @@ Suivi des améliorations progressives. Mis à jour à chaque session de travail.
     le panneau Atelier, redessiné le même jour : cartes, texte plus
     lisible, bouton « Activer » enfin visible, et il s'écarte du champ
     quand les deux sont ouverts ; une croix sur le coin haut droit d'une
-    réponse la ferme, visible quand le pointeur est près de la bulle ;
-    clics réels à essayer par Fred) et
+    réponse la ferme, visible quand le pointeur est près de la bulle ; clics réels à essayer par Fred ; fait
+    le 26/12 : **une seule identité par Mac**, `fred` en dur en attendant
+    de s'identifier dans l'app : l'offre porte `identity`, le serveur
+    ouvre une session d'une seule personne (écrit attribué à elle, voix
+    des autres membres écartée, `GateCore(only=…)`) ; en service le
+    26/12 à 21:33 (bot redémarré, app rouverte, session `identity=fred`
+    au journal, nom inconnu refusé en 404), **aucun tour à la voix depuis
+    le Mac, reste à faire : l'authentification**) et
     réglage
     **« Texte seul »**, coupé par défaut, qui ouvre la session sans
     micro ; vu par images et par trois vraies sessions texte avec le

@@ -94,6 +94,73 @@ workers_due && smoke_workers
 if [[ "$(head -c 2 "$WORKERS_STATE" 2>/dev/null)" == ok ]]; then ok "Workers atelier (agy, codex)"
 else fail "atelier : $(cut -c6- "$WORKERS_STATE" 2>/dev/null)"; fi
 
+# Google Workspace CLI (`gog` — utilisé par OpenClaw / olympia-radar).
+# Vérifié seulement si `gog` et ses credentials existent. En mode Testing GCP,
+# le refresh token expire après 7 jours : on alerte dès MERLIN_GOG_MAX_AGE_HOURS
+# (défaut 144 h = 6 j, soit ~24 h avant coupure ; 0 pour désactiver l'alerte d'âge)
+# ou immédiatement si `valid != true`. Cache 60 min tant que ok, 15 min si KO.
+GOG_CREDS="$HOME/Library/Application Support/gogcli/credentials.json"
+if command -v gog >/dev/null && [[ -f "$GOG_CREDS" ]]; then
+  GOG_STATE="${MERLIN_GOG_STATE:-/tmp/merlin-gog.state}"
+  GOG_MAX_AGE_HOURS="${MERLIN_GOG_MAX_AGE_HOURS:-144}"
+  gog_due() {
+    [[ -f "$GOG_STATE" ]] || return 0
+    if [[ "$(head -c 2 "$GOG_STATE")" == ok ]]; then
+      [[ -n "$(find "$GOG_STATE" -mmin +60 2>/dev/null)" ]]
+    else
+      [[ -n "$(find "$GOG_STATE" -mmin +15 2>/dev/null)" ]]
+    fi
+  }
+  check_gog() {
+    local raw verdict
+    raw=$(with_timeout 20 gog auth list --check --json --no-input 2>&1) || true
+    verdict=$(GOG_RAW="$raw" GOG_MAX_AGE_HOURS="$GOG_MAX_AGE_HOURS" "$REPO/venv/bin/python" - <<'PY'
+import datetime, json, os, sys
+raw = os.environ.get("GOG_RAW", "")
+max_age_h = float(os.environ.get("GOG_MAX_AGE_HOURS", "144"))
+try:
+    data = json.loads(raw)
+except Exception:
+    first = next((l.strip() for l in raw.splitlines() if l.strip()), "sortie illisible")
+    print(f"fail gog auth list invalide ({first[:80]})")
+    sys.exit(0)
+accounts = data.get("accounts") or []
+if not accounts:
+    print("fail aucun compte gog autorisé")
+    sys.exit(0)
+now = datetime.datetime.now(datetime.timezone.utc)
+issues = []
+for acc in accounts:
+    email = acc.get("email") or "?"
+    if not acc.get("valid"):
+        issues.append(f"{email} expiré/invalide")
+        continue
+    if max_age_h > 0 and acc.get("created_at"):
+        try:
+            created = datetime.datetime.fromisoformat(acc["created_at"].replace("Z", "+00:00"))
+            age_h = (now - created).total_seconds() / 3600.0
+            if age_h >= max_age_h:
+                rem_h = max(0.0, 168.0 - age_h)
+                issues.append(f"{email} expire dans ~{rem_h:.0f}h (relancer gog auth add)")
+        except Exception:
+            pass
+if issues:
+    print("fail " + "; ".join(issues))
+else:
+    emails = ", ".join(a.get("email", "?") for a in accounts)
+    print(f"ok {emails}")
+PY
+    )
+    echo "${verdict:-fail vérification gog échouée}" > "$GOG_STATE"
+  }
+  gog_due && check_gog
+  if [[ "$(head -c 2 "$GOG_STATE" 2>/dev/null)" == ok ]]; then
+    ok "gog OAuth ($(cut -c4- "$GOG_STATE" 2>/dev/null))"
+  else
+    fail "gog OAuth : $(cut -c6- "$GOG_STATE" 2>/dev/null)"
+  fi
+fi
+
 echo ""
 echo "Result: $PASS ok, $FAIL failed"
 

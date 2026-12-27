@@ -32,6 +32,29 @@ extension View {
     }
 }
 
+/// Who this app speaks for. iPhone and iPad are the family's: several people
+/// talk to them, and the voice says who. The Mac is one person's: it carries
+/// one identity, a member of the family, and its sessions are theirs alone.
+enum DeviceIdentity {
+    /// The family member's name as the server knows it (the name of their
+    /// voice profile), or nil on a shared device. Fixed to Fred on the Mac
+    /// until the app can sign someone in.
+    static let current: String? = {
+        #if os(macOS)
+        #if DEBUG
+        // For one launch only: another member, or a name the server refuses.
+        if let name = ProcessInfo.processInfo.environment["OLYMPIA_TEST_IDENTITY"], !name.isEmpty { return name }
+        #endif
+        return "fred"
+        #else
+        return nil
+        #endif
+    }()
+
+    /// The same, as shown to the person.
+    static var displayName: String? { current?.capitalized }
+}
+
 /// Keeps the screen on while a session is live.
 @MainActor
 enum KeepAwake {

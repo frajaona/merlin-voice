@@ -615,6 +615,90 @@ def test_mid_exchange_activator_leniency():
     print("ok: mid-exchange activator leniency (0.40 <= sim < 0.45 passes without anchor/adapt)")
 
 
+def test_one_person_session():
+    """A session opened for one person (the Mac app): only their voice."""
+    clock = FakeClock()
+    fred, wife, stranger = unit(1), unit(2), unit(3)
+    with tempfile.TemporaryDirectory() as tmp:
+        household = make_household(tmp)
+        household.finish_enrollment()
+        enroll_voice(household, "fred", fred, 100)
+        enroll_voice(household, "camille", wife, 200)
+        core = make_core(household, clock, only="fred")
+
+        # Another member cannot open an exchange here, wake word or not,
+        # long sentence or short wake.
+        ok, why = core.evaluate("Olympia quelle heure est-il", near(wife, 1), 2.0)
+        assert not ok and why.startswith("session de fred — voix de camille"), why
+        assert core.activator is None and core.last_speaker is None
+        ok, why = core.evaluate("Olympia ?", near(wife, 2, noise=1.2), 0.8)
+        assert not ok and "session de fred" in why, why
+        assert core.activator is None
+
+        # A stranger is still just an unknown voice.
+        ok, why = core.evaluate("Olympia quelle heure est-il", near(stranger, 3), 2.0)
+        assert not ok and ("voix inconnue" in why or "voix ambiguë" in why), why
+
+        # The person themself: as on a shared device.
+        ok, why = core.evaluate("Olympia quelle heure est-il", near(fred, 4), 2.0)
+        assert ok and "éveil par fred" in why, why
+        assert core.activator == "fred" and core.last_speaker == "fred"
+        clock.t += 3
+        ok, why = core.evaluate("et il fait quel temps aujourd'hui", near(fred, 5), 2.0)
+        assert ok and core.last_speaker == "fred", why
+
+        # Mid-exchange, the wake word does not pass the mic to someone else,
+        # and the exchange stays the person's.
+        clock.t += 3
+        ok, why = core.evaluate("Olympia ajoute du lait à la liste", near(wife, 6), 2.0)
+        assert not ok and "session de fred" in why, why
+        assert core.activator == "fred" and core.last_speaker is None
+        clock.t += 2
+        ok, _ = core.evaluate("ajoute plutôt du beurre à la liste", near(fred, 7), 2.0)
+        assert ok and core.last_speaker == "fred"
+
+        # Family mode does not widen a one-person session.
+        family = make_core(household, clock, only="fred", family_mode=True)
+        ok, _ = family.evaluate("Olympia on veut une recette de crêpes", near(fred, 8), 2.0)
+        assert ok
+        clock.t += 3
+        ok, why = family.evaluate("avec du beurre salé s'il te plaît", near(wife, 9), 2.0)
+        assert not ok and "session de fred" in why, why
+
+        # Stop stays open to any voice; only the person lifts the hold.
+        clock.t += 2
+        ok, why = core.evaluate("Olympia chut", near(wife, 10), 1.0)
+        assert not ok and why == "stop → mode privé", why
+        assert core.on_hold
+        clock.t += 2
+        ok, why = core.evaluate("Olympia on peut reprendre maintenant", near(wife, 11), 2.5)
+        assert not ok and why == "privé" and core.on_hold, why
+        clock.t += 2
+        ok, why = core.evaluate("Olympia on peut reprendre maintenant", near(fred, 12), 2.5)
+        assert ok and "fin du mode privé" in why and core.activator == "fred", why
+
+        # Someone else's enrollment does not happen in this session: the
+        # enrollee's unmatched voice is not answered, nor absorbed.
+        clock.t += 100
+        household.start_enrollment("lea")
+        ok, why = core.evaluate("Olympia je m'appelle Léa et j'ai huit ans", near(stranger, 13), 2.5)
+        assert not ok and ("voix inconnue" in why or "voix ambiguë" in why), why
+        assert "lea" not in household.people
+        household.finish_enrollment()
+
+        # Unverifiable voice: passes as everywhere, and stays nobody's.
+        clock.t += 100
+        ok, why = core.evaluate("Olympia tu es là", None, 2.0)
+        assert ok and "indisponible" in why and core.last_speaker is None, why
+
+        # Without `only`, the same household is shared as before.
+        shared = make_core(household, clock)
+        clock.t += 100
+        ok, why = shared.evaluate("Olympia quelle heure est-il", near(wife, 14), 2.0)
+        assert ok and "éveil par camille" in why, why
+        print("ok: one-person session (only)")
+
+
 def test_english_profile():
     """The `en` profile swaps the word lists; the French defaults are untouched."""
     import lang_profile
@@ -697,5 +781,6 @@ if __name__ == "__main__":
     test_adaptation_guards()
     test_ambiguous_attribution_drops()
     test_mid_exchange_activator_leniency()
+    test_one_person_session()
     test_english_profile()
     print("all voice_guard tests passed")
