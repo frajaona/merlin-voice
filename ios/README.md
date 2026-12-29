@@ -85,7 +85,15 @@ Sur un appareil réel, les mêmes variables passent par
 de la session audio dans le journal de l'appareil (lignes `OLYMPIA …`) ;
 `OLYMPIA_TEST_RAWMIC=1` mesure d'abord le micro brut, hors WebRTC.
 `OLYMPIA_TEST_WORKSHOP=building|ready|failed|queued` montre un atelier factice
-(ruban doré sur la boule, pastille, feuille) sans lancer de vraie construction.
+(ruban doré sur la boule, pastille, feuille) sans lancer de vraie construction ;
+`OLYMPIA_TEST_WORKSHOP=board` en montre un avec une demande dans chaque état.
+Sur Mac, `OLYMPIA_TEST_TAB=tools` ouvre le panneau de la fenêtre sur l'onglet
+« Outils » et `OLYMPIA_TEST_TOOL=essai-train` choisit la ligne ouverte
+(`essai-maree`, `-train`, `-salon`, `-cantine`, `-air`, `-heure`, `-meteo`, `-minuteur`,
+`tool-<fichier>` pour un outil d'origine ; `none` : aucune).
+Avec `board`, `OLYMPIA_TEST_REVISION=building|ready|done` ajoute une révision de l'outil météo
+(sa ligne s'appelle `essai-meteo-revision`) et `OLYMPIA_TEST_BENCH=form|empty|confirm|running|result|failed|prompt|revision`
+montre un moment de « Essayer » ou « Modifier » sur cet outil, sans serveur.
 `OLYMPIA_TEST_FPS=1` écrit chaque seconde la cadence de la boule dans le journal
 (lignes `OLYMPIA orb fps=… draw=…ms` ; pour le verre fluide et la bulle, lire
 `gpu=…ms`, le temps de puce graphique par image).

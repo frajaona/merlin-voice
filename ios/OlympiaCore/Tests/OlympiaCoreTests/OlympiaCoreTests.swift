@@ -672,6 +672,143 @@ final class WorkshopTests: XCTestCase {
             all workers failed for 'donner_heure'
             """)
         XCTAssertNil(state.failure(of: state.requests[1]))
+        XCTAssertTrue(state.failedAtChecks(state.requests[0]), "the code was written, then refused")
+        json["log"] = [
+            "2026-12-23T23:20:00 processing request: [Donner l'heure] -> donner_heure",
+            "2026-12-23T23:22:00 all workers failed for 'donner_heure'",
+        ]
+        let none = WorkshopState(json: json, timeZone: paris)
+        XCTAssertFalse(none.failedAtChecks(none.requests[0]), "no candidate at all")
+    }
+
+    func testSortsTheToolsByWhoMovesNext() {
+        let board = WorkshopState(json: sample(), timeZone: paris).board()
+        XCTAssertEqual(board.mine.map(\.capability), ["voir les listes de lecture Sonos disponibles", "Donner l'heure"],
+                       "what waits for an approval before what waits to be launched")
+        XCTAssertTrue(board.underway.isEmpty)
+        XCTAssertEqual(board.made.map(\.slug), ["mettre_un_minuteur"])
+        XCTAssertEqual(board.made.first?.request?.capability, "mettre un minuteur")
+        XCTAssertEqual(board.original, [WorkshopTool(slug: "web_search")])
+        XCTAssertEqual(board.inService, 2)
+
+        let building = WorkshopState(json: sample(lastStatus: "building"), timeZone: paris).board()
+        XCTAssertEqual(building.underway.map(\.capability), ["Donner l'heure"])
+        XCTAssertEqual(building.mine.count, 1)
+    }
+
+    func testAToolApprovedDuringAConversationWaitsForTheNextOne() {
+        let before = WorkshopState(json: sample(), timeZone: paris)
+        var json = sample()
+        json["active"] = ["mettre_un_minuteur", "web_search", "voir_listes_lecture_sonos"]
+        let after = WorkshopState(json: json, timeZone: paris)
+        XCTAssertEqual(after.activated(since: before), ["voir_listes_lecture_sonos"])
+        XCTAssertTrue(before.activated(since: after).isEmpty)
+
+        let live = after.board(awaiting: after.activated(since: before))
+        XCTAssertEqual(live.underway.map(\.slug), ["voir_listes_lecture_sonos"])
+        XCTAssertEqual(live.made.map(\.slug), ["mettre_un_minuteur"], "not in service in this conversation")
+        XCTAssertEqual(live.mine.map(\.capability), ["Donner l'heure"])
+        // No conversation was on: she has it at once.
+        XCTAssertEqual(after.board().made.map(\.slug), ["voir_listes_lecture_sonos", "mettre_un_minuteur"])
+    }
+
+    func testARevisionWaitsBesideTheToolItRevises() {
+        func state(_ status: String, approved: Bool = false) -> WorkshopState {
+            var json = sample()
+            var rows = json["requests"] as! [[String: Any]]
+            var revision: [String: Any] = ["ts": "2026-12-28T21:00:00", "capability": "mettre un minuteur",
+                                           "user_request": "Dis l'heure de fin.", "status": status,
+                                           "revises": "mettre_un_minuteur"]
+            if status == "built" { revision["slug"] = "mettre_un_minuteur" }
+            if approved { revision["approved_ts"] = "2026-12-28T21:09:00" }
+            rows.append(revision)
+            json["requests"] = rows
+            json["revertible"] = approved ? ["mettre_un_minuteur"] : []
+            json["log"] = ["2026-12-28T21:00:01 processing revision: [mettre un minuteur] -> mettre_un_minuteur",
+                           "2026-12-28T21:02:00 worker agy candidate rejected: banned import: socket",
+                           "2026-12-28T21:02:00 all workers failed for 'mettre_un_minuteur'"]
+            return WorkshopState(json: json, timeZone: paris)
+        }
+
+        // Being built: the tool stays in service, the revision is on its way.
+        var board = state("building").board()
+        XCTAssertEqual(board.underway.map(\.revises), ["mettre_un_minuteur"])
+        XCTAssertEqual(board.made.map(\.slug), ["mettre_un_minuteur"])
+        XCTAssertEqual(board.made.first?.request?.revises, nil, "the line of the tool is the version in service")
+        XCTAssertEqual(board.made.first?.revision?.userRequest, "Dis l'heure de fin.")
+
+        // Through the gates: it waits on a person, although a tool of that name is active.
+        let ready = state("built")
+        XCTAssertEqual(ready.stage(of: ready.requests[0]), .ready)
+        XCTAssertEqual(ready.board().mine.first?.revises, "mettre_un_minuteur")
+        XCTAssertEqual(ready.cue, .ready)
+        XCTAssertEqual(ready.board().made.count, 1)
+
+        // Refused: the reason is read under the revision's own heading.
+        let failed = state("failed")
+        XCTAssertEqual(failed.stage(of: failed.requests[0]), .failed)
+        XCTAssertTrue(failed.failedAtChecks(failed.requests[0]))
+        XCTAssertNil(failed.board().made.first?.revision)
+
+        // Approved during a conversation: one line under way, and the tool keeps its line.
+        let approved = state("built", approved: true)
+        XCTAssertEqual(approved.stage(of: approved.requests[0]), .active)
+        XCTAssertEqual(approved.revertible, ["mettre_un_minuteur"])
+        board = approved.board(revised: ["mettre_un_minuteur"])
+        XCTAssertEqual(board.underway.map(\.revises), ["mettre_un_minuteur"])
+        XCTAssertEqual(board.made.map(\.slug), ["mettre_un_minuteur"])
+        XCTAssertNil(board.made.first?.request?.revises)
+        // At the next conversation it is simply the tool, named by its newest request.
+        board = approved.board()
+        XCTAssertTrue(board.underway.isEmpty)
+        XCTAssertEqual(board.made.map(\.slug), ["mettre_un_minuteur"])
+        XCTAssertEqual(board.made.first?.request?.userRequest, "Dis l'heure de fin.")
+        XCTAssertNil(board.made.first?.revision)
+    }
+
+    func testReadsAToolsFormAndATry() throws {
+        let spec = try XCTUnwrap(ToolSpec(json: [
+            "slug": "voir_la_meteo_d", "description": "Météo d'un lieu.", "needs_conversation": false,
+            "params": [["name": "lieu", "type": "string", "description": "Le lieu.", "required": true, "choices": [String]()],
+                       ["name": "jours", "type": "integer", "required": false]]]))
+        XCTAssertEqual(spec.params.map(\.name), ["lieu", "jours"])
+        XCTAssertEqual(spec.params.map(\.hint), ["", "nombre entier"])
+        XCTAssertEqual(spec.missing(in: ["lieu": "  "]), "lieu")
+        XCTAssertNil(spec.missing(in: ["lieu": "Bordeaux"]))
+        XCTAssertEqual(spec.summary(of: ["jours": "2", "lieu": "Bordeaux", "autre": "x"]), "lieu = Bordeaux · jours = 2")
+        XCTAssertEqual(ToolSpec(slug: "x").summary(of: [:]), "sans paramètre")
+        XCTAssertNil(ToolSpec(json: ["description": "sans nom"]))
+
+        let data = Data(#"{"ok": true, "ran": true, "error": null, "said": ["Je regarde."], "elapsed": 0.84, "background": 1,"#.utf8)
+            + Data(#" "result": {"lieu": "Bordeaux", "matin": 9, "pluie": false, "jours": [{"t": 14}]}}"#.utf8)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let trial = ToolTrial(json: json, arguments: ["lieu": "Bordeaux"], summary: "lieu = Bordeaux")
+        XCTAssertTrue(trial.ok)
+        XCTAssertEqual(trial.took, "0,8 s")
+        XCTAssertEqual(trial.said, ["Je regarde."])
+        XCTAssertEqual(trial.background, 1)
+        XCTAssertEqual(trial.lines, [#"jours : [{"t":14}]"#, "lieu : Bordeaux", "matin : 9", "pluie : non"])
+        let sent = trial.forRevision
+        XCTAssertEqual((sent["result"] as? [String: Any])?["lieu"] as? String, "Bordeaux")
+        XCTAssertEqual(sent["arguments"] as? [String: String], ["lieu": "Bordeaux"])
+
+        let refused = ToolTrial(json: ["ok": false, "ran": false, "error": "lieu : obligatoire"])
+        XCTAssertEqual([refused.ok, refused.ran], [false, false])
+        XCTAssertEqual(refused.error, "lieu : obligatoire")
+        XCTAssertTrue(refused.lines.isEmpty)
+        XCTAssertEqual(ToolTrial(json: ["ok": true, "elapsed": 12.4, "result": "fait"]).took, "12 s")
+        XCTAssertEqual(ToolTrial(json: ["ok": true, "result": "fait"]).lines, ["fait"])
+    }
+
+    func testTheSameToolAskedTwiceIsOneLine() {
+        var json = sample()
+        var rows = json["requests"] as! [[String: Any]]
+        rows.append(["ts": "2026-12-24T09:00:00", "capability": "minuteur de cuisine", "status": "built",
+                     "slug": "mettre_un_minuteur"])
+        json["requests"] = rows
+        let board = WorkshopState(json: json, timeZone: paris).board()
+        XCTAssertEqual(board.made.map(\.slug), ["mettre_un_minuteur"])
+        XCTAssertEqual(board.made.first?.request?.capability, "minuteur de cuisine", "the newest request names it")
     }
 }
 
@@ -768,5 +905,79 @@ final class MicSilenceTests: XCTestCase {
         // The counters did not advance: the track is not running.
         XCTAssertNil(MicSilence.isDigital(from: ["energy": 0, "duration": 5], to: ["energy": 0, "duration": 5.2]))
         XCTAssertNil(MicSilence.isDigital(from: ["energy": 0, "duration": 5], to: ["energy": 0, "duration": 5.8], atLeast: 1))
+    }
+}
+
+final class OpenClawStreamingTests: XCTestCase {
+    private func at(_ seconds: TimeInterval) -> Date { Date(timeIntervalSinceReferenceDate: seconds) }
+
+    func testDecodesToolStatusAndEncodesOpenClawChatOptions() throws {
+        let json = """
+        {"label":"rtvi-ai","type":"server-message","data":{"event":"tool-status","id":"call_1","tool":"ask_openclaw","text":"Je fouille le groupe…"}}
+        """
+        XCTAssertEqual(
+            RTVI.decode(json),
+            .toolStatus(id: "call_1", tool: "ask_openclaw", text: "Je fouille le groupe…"))
+
+        let encoded = RTVI.chat(
+            text: "Salut",
+            speak: false,
+            speaker: "fred",
+            id: "c1",
+            openclawMode: "direct",
+            openclawSession: "main")
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String: Any])
+        let data = try XCTUnwrap(obj["data"] as? [String: Any])
+        let d = try XCTUnwrap(data["d"] as? [String: Any])
+        XCTAssertEqual(d["openclaw_mode"] as? String, "direct")
+        XCTAssertEqual(d["openclaw_session"] as? String, "main")
+    }
+
+    func testToolStatusUpdatesReplyAndKeepsThinkingBeyondOld60sLimit() {
+        var dialogue = Dialogue()
+        dialogue.linkUp()
+        dialogue.typed("Anniversaire de Gabin ?", now: at(0))
+        let question = dialogue.entries[0].id
+
+        dialogue.apply(.botLLMStarted, now: at(0.1))
+        dialogue.apply(.toolStarted(id: "t1", name: "ask_openclaw"), now: at(0.5))
+        dialogue.apply(.toolStatus(id: "t1", tool: "ask_openclaw", text: "Je fouille le groupe…"), now: at(5))
+
+        XCTAssertEqual(
+            dialogue.reply(to: question),
+            Reply(text: "", tool: "ask_openclaw", status: "Je fouille le groupe…"))
+
+        // Past 60 s and even past thinkingMax while the tool is still active: stays thinking.
+        dialogue.tick(now: at(90))
+        XCTAssertEqual(dialogue.orb, .thinking)
+        dialogue.tick(now: at(300))
+        XCTAssertEqual(dialogue.orb, .thinking)
+
+        dialogue.apply(.toolStopped(id: "t1", cancelled: false), now: at(305))
+        dialogue.apply(.botLLMStarted, now: at(305.1))
+        dialogue.apply(.botLLMText("Gabin est né le 27 décembre."), now: at(305.2))
+        dialogue.apply(.botLLMStopped, now: at(305.3))
+        XCTAssertEqual(
+            dialogue.reply(to: question),
+            Reply(text: "Gabin est né le 27 décembre.", tool: nil, status: nil))
+    }
+
+    func testDirectOpenClawSlowStartStatusClearsOnFirstToken() {
+        var dialogue = Dialogue()
+        dialogue.linkUp()
+        dialogue.typed("Dernier message ?", now: at(0))
+        let question = dialogue.entries[0].id
+
+        dialogue.apply(.botLLMStarted, now: at(0.1))
+        dialogue.apply(.toolStatus(id: "direct-openclaw", tool: "openclaw", text: "OpenClaw réfléchit…"), now: at(3.1))
+        XCTAssertEqual(
+            dialogue.reply(to: question),
+            Reply(text: "", tool: nil, status: "OpenClaw réfléchit…"))
+
+        dialogue.apply(.botLLMText("Voici "), now: at(4.0))
+        dialogue.apply(.botLLMText("la réponse."), now: at(4.2))
+        XCTAssertEqual(
+            dialogue.reply(to: question),
+            Reply(text: "Voici la réponse.", tool: nil, status: nil))
     }
 }

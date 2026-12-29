@@ -42,6 +42,13 @@ final class WidgetState {
     var hotKeyRefused = false
     /// Counts up each time the conversation's field must take the keyboard.
     var typeRequests = 0
+    /// True while a fluid split/merge overlay is animating between the
+    /// Conversation panel and the pill + bubble.
+    var morphing = false
+    /// Individual visibility flags driven by the fluid morph handoff.
+    var hideBubble = false
+    var hidePill = false
+    var hideConversation = false
 
     var anyPanelOpen: Bool { conversationOpen || workshopOpen }
 }
@@ -226,6 +233,21 @@ private struct PanelFrame: View {
                 Text(model.orb.word)
                     .font(.system(size: 12))
                     .foregroundStyle(Color(.sRGB, red: 0.6, green: 0.63, blue: 0.69, opacity: 1))
+                Button(action: switchToPill) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            .font(.system(size: 9, weight: .bold))
+                        Text("Pilule")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(Color(white: 0.8))
+                    .padding(.horizontal, 8)
+                    .frame(height: 20)
+                    .background(Color.white.opacity(0.1), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Fermer Conversation et revenir à la pilule")
+                .accessibilityLabel("Revenir à la pilule")
             }
             Button(action: close) {
                 Image(systemName: "xmark")
@@ -258,6 +280,195 @@ private struct PanelFrame: View {
         case .conversation: state.conversationOpen = false
         case .workshop: state.workshopOpen = false
         }
+    }
+
+    private func switchToPill() {
+        MacShell.shared?.switchConversationToPill()
+    }
+}
+
+// MARK: Fluid split / merge transition
+
+/// Drives a transient liquid-metaball overlay between the Conversation panel
+/// and the split (Bubble + Entry Pill) state, in either direction.
+@MainActor
+@Observable
+final class FluidMorphModel {
+    enum Direction { case split, merge }
+
+    let direction: Direction
+    let overlayFrame: NSRect
+    let conversationRect: CGRect
+    let bubbleRect: CGRect?
+    let pillRect: CGRect
+    let startTime: Date
+    let duration: TimeInterval
+
+    init(
+        direction: Direction,
+        overlayFrame: NSRect,
+        conversationScreen: NSRect,
+        bubbleScreen: NSRect?,
+        pillScreen: NSRect,
+        duration: TimeInterval = 0.44
+    ) {
+        self.direction = direction
+        self.overlayFrame = overlayFrame
+        self.conversationRect = Self.toLocal(conversationScreen, in: overlayFrame)
+        self.bubbleRect = bubbleScreen.map { Self.toLocal($0, in: overlayFrame) }
+        self.pillRect = Self.toLocal(pillScreen, in: overlayFrame)
+        self.startTime = Date()
+        self.duration = duration
+    }
+
+    private static func toLocal(_ rect: NSRect, in overlay: NSRect) -> CGRect {
+        CGRect(
+            x: rect.minX - overlay.minX,
+            y: overlay.maxY - rect.maxY,
+            width: rect.width,
+            height: rect.height
+        )
+    }
+}
+
+/// Transparent, click-through overlay panel that renders the liquid split/merge.
+final class FluidMorphPanel: NSPanel {
+    init(model: FluidMorphModel) {
+        super.init(
+            contentRect: model.overlayFrame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        ignoresMouseEvents = true
+        hidesOnDeactivate = false
+        isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: AnyView(FluidMorphView(morph: model)))
+        host.sizingOptions = []
+        contentView = host
+    }
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+private struct FluidMorphView: View {
+    var morph: FluidMorphModel
+
+    private static let surface = Color(.sRGB, red: 8 / 255, green: 8 / 255, blue: 10 / 255, opacity: 0.94)
+    private static let rim = Color.white.opacity(0.18)
+
+    var body: some View {
+        TimelineView(.animation) { timeline in
+            let elapsed = timeline.date.timeIntervalSince(morph.startTime)
+            let raw = min(max(elapsed / morph.duration, 0), 1)
+            // Complete the geometric morph by 84% so the target panel underneath
+            // is 100% opaque before the overlay dissolves over the final 16%
+            // (eliminates any brightness dip or blink at handoff).
+            let geom = min(raw / 0.84, 1)
+            let t = morph.direction == .split ? geom : (1 - geom)
+            let handoffAlpha = raw > 0.84 ? max(0, 1 - (raw - 0.84) / 0.16) : 1.0
+
+            metaballCanvas(t: t)
+                .opacity(handoffAlpha)
+                .shadow(color: .black.opacity(0.4 * handoffAlpha), radius: 5, y: 3)
+        }
+        .frame(width: morph.overlayFrame.width, height: morph.overlayFrame.height)
+        .allowsHitTesting(false)
+    }
+
+    private func metaballCanvas(t: Double) -> some View {
+        // Gentle phase offset: upper bubble starts pulling slightly ahead of
+        // the bottom entry pill so the split feels organic and fluid.
+        let topP = easeInOutCubic(min(max(t * 1.05, 0), 1))
+        let botP = easeInOutCubic(min(max((t - 0.04) / 0.96, 0), 1))
+        let unifiedP = easeInOutCubic(t)
+
+        let conv = morph.conversationRect
+        let topStart = CGRect(x: conv.minX, y: conv.minY, width: conv.width, height: conv.height * 0.78)
+        let botStart = CGRect(x: conv.minX, y: conv.maxY - conv.height * 0.36, width: conv.width, height: conv.height * 0.36)
+
+        let topEnd = morph.bubbleRect ?? morph.pillRect
+        let botEnd = morph.pillRect
+
+        let topRect = lerpRect(topStart, topEnd, morph.bubbleRect == nil ? unifiedP : topP)
+        let botRect = lerpRect(botStart, botEnd, morph.bubbleRect == nil ? unifiedP : botP)
+
+        let topRadius = lerp(22, morph.bubbleRect == nil ? PillMetrics.base / 2 : 17, topP)
+        let botRadius = lerp(22, PillMetrics.base / 2, botP)
+
+        // Metaball surface-tension blur peaks mid-flight and settles to crisp edges.
+        let goo = sin(min(max(t, 0), 1) * .pi)
+        let blur = morph.bubbleRect == nil ? goo * 6.0 : goo * 16.0
+
+        return ZStack {
+            if blur > 0.6 {
+                // Continuous glass rim following the entire liquid silhouette & neck.
+                Canvas { context, _ in
+                    context.addFilter(.alphaThreshold(min: 0.42, color: Self.rim))
+                    context.addFilter(.blur(radius: blur))
+                    context.drawLayer { layer in
+                        layer.fill(roundedPath(topRect, radius: topRadius), with: .color(.white))
+                        layer.fill(roundedPath(botRect, radius: botRadius), with: .color(.white))
+                    }
+                }
+                // Dark liquid interior right inside the glass rim.
+                Canvas { context, _ in
+                    context.addFilter(.alphaThreshold(min: 0.50, color: Self.surface))
+                    context.addFilter(.blur(radius: blur))
+                    context.drawLayer { layer in
+                        layer.fill(roundedPath(topRect, radius: topRadius), with: .color(.white))
+                        layer.fill(roundedPath(botRect, radius: botRadius), with: .color(.white))
+                    }
+                }
+            } else if t < 0.5 {
+                // Unified Conversation endpoint: one single clean rounded panel (no inner seam).
+                Canvas { context, _ in
+                    let p = roundedPath(conv, radius: 22)
+                    context.fill(p, with: .color(Self.surface))
+                    context.stroke(p, with: .color(Self.rim), lineWidth: 1)
+                }
+            } else {
+                // Split endpoint: crisp bubble (if present) and entry pill.
+                Canvas { context, _ in
+                    if morph.bubbleRect != nil {
+                        let p1 = roundedPath(topRect, radius: topRadius)
+                        context.fill(p1, with: .color(Self.surface))
+                        context.stroke(p1, with: .color(Self.rim), lineWidth: 1)
+                    }
+                    let p2 = roundedPath(botRect, radius: botRadius)
+                    context.fill(p2, with: .color(Self.surface))
+                    context.stroke(p2, with: .color(Self.rim), lineWidth: 1)
+                }
+            }
+        }
+    }
+
+    private func roundedPath(_ rect: CGRect, radius: CGFloat) -> Path {
+        let r = min(radius, rect.width / 2, rect.height / 2)
+        return Path(roundedRect: rect, cornerSize: CGSize(width: r, height: r), style: .circular)
+    }
+
+    private func easeInOutCubic(_ x: Double) -> Double {
+        x < 0.5 ? 4 * x * x * x : 1 - pow(-2 * x + 2, 3) / 2
+    }
+
+    private func lerp(_ a: CGFloat, _ b: CGFloat, _ t: Double) -> CGFloat {
+        a + (b - a) * CGFloat(t)
+    }
+
+    private func lerpRect(_ a: CGRect, _ b: CGRect, _ t: Double) -> CGRect {
+        CGRect(
+            x: lerp(a.minX, b.minX, t),
+            y: lerp(a.minY, b.minY, t),
+            width: lerp(a.width, b.width, t),
+            height: lerp(a.height, b.height, t)
+        )
     }
 }
 #endif

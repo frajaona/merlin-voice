@@ -43,6 +43,18 @@ struct SettingsSheet: View {
                         Text("English").tag("en")
                     }
                     Toggle("Réponses écrites dites à voix haute", isOn: $settings.speakReplies)
+                    #if os(macOS)
+                    Picker("Mode OpenClaw (écrit)", selection: $settings.openclawMode) {
+                        ForEach(OpenClawMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    Picker("Fil OpenClaw", selection: $settings.openclawSession) {
+                        ForEach(OpenClawSession.allCases) { session in
+                            Text(session.title).tag(session)
+                        }
+                    }
+                    #endif
                     if let name = DeviceIdentity.displayName {
                         LabeledContent("Identité", value: name)
                     } else {
@@ -53,7 +65,7 @@ struct SettingsSheet: View {
                     Text("Dialogue")
                 } footer: {
                     Text(DeviceIdentity.displayName.map {
-                        "Ce Mac parle pour une seule personne de la famille : \($0). Les sessions s'ouvrent à ce nom, ce qui est écrit ici lui est attribué, le bouton Chut aussi, et Olympia n'y répond qu'à sa voix. L'identité est fixe pour l'instant, en attendant de pouvoir s'identifier dans l'app."
+                        "Ce Mac parle pour une seule personne de la famille : \($0). Les sessions s'ouvrent à ce nom, ce qui est écrit ici lui est attribué, le bouton Chut aussi, et Olympia n'y répond qu'à sa voix. Auto laisse Merlin router (Sonos, maison, OpenClaw) ; Direct envoie chaque message écrit directement à OpenClaw. Raccourcis : /oc force OpenClaw, /merlin force Merlin, /new ouvre un nouveau fil éphémère."
                     } ?? "Le prénom attribue tes messages écrits et sert au bouton Chut quand personne n'a encore parlé.")
                 }
 

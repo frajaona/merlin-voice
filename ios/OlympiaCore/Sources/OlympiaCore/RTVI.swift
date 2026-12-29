@@ -54,6 +54,7 @@ public enum RTVIEvent: Equatable, Sendable {
     case botLLMText(String)
     case toolStarted(id: String, name: String)
     case toolStopped(id: String, cancelled: Bool)
+    case toolStatus(id: String, tool: String, text: String)
     case gateDecision(GateDecision)
     case latency(Latency)
 }
@@ -110,6 +111,12 @@ public enum RTVI {
                     tools: d["tools"] as? [String] ?? [],
                     toolsSecs: number(d["tools_secs"]),
                     firstTurn: d["first_turn"] as? Bool ?? false))
+            case "tool-status":
+                guard let text = d["text"] as? String, !text.isEmpty else { return nil }
+                return .toolStatus(
+                    id: d["id"] as? String ?? "",
+                    tool: d["tool"] as? String ?? "",
+                    text: text)
             default:
                 return nil
             }
@@ -129,9 +136,18 @@ public enum RTVI {
     /// Typed chat. Deliberately the custom `chat` client-message and not
     /// RTVI's `send-text`: see docs/DECISIONS.md 2026-08-17 (sticky
     /// spoken/silent mode across tool-call turns).
-    public static func chat(text: String, speak: Bool, speaker: String?, id: String) -> String {
+    public static func chat(
+        text: String,
+        speak: Bool,
+        speaker: String?,
+        id: String,
+        openclawMode: String? = nil,
+        openclawSession: String? = nil
+    ) -> String {
         var payload: [String: Any] = ["text": text, "speak": speak]
         if let speaker, !speaker.isEmpty { payload["speaker"] = speaker }
+        if let openclawMode, !openclawMode.isEmpty { payload["openclaw_mode"] = openclawMode }
+        if let openclawSession, !openclawSession.isEmpty { payload["openclaw_session"] = openclawSession }
         return encode([
             "label": label, "type": "client-message", "id": id,
             "data": ["t": "chat", "d": payload],

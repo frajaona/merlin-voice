@@ -152,6 +152,18 @@ final class PillModel {
         nearBubble = false
     }
 
+    /// Adopts the latest user turn in the thread so switching from the
+    /// Conversation panel to the pill keeps the latest exchange visible.
+    func showLatestTurn() {
+        lingerTask?.cancel()
+        turn = model.dialogue.entries.last { entry in
+            switch entry.kind {
+            case .voice, .keyboard: return true
+            default: return false
+            }
+        }?.id
+    }
+
     /// The answer stays a while after the field has gone: longer while she
     /// is still at it, or under the pointer.
     private func linger() {
@@ -229,8 +241,8 @@ enum BubbleContent: Equatable {
     case line(String, Color)
     /// She is at it and has written nothing yet.
     case dots
-    /// The tool she is using.
-    case tool(String)
+    /// The tool she is using, with optional live progress text.
+    case tool(String, status: String?)
     /// Her answer; `more` when it is longer than the bubble.
     case answer(String, more: Bool)
 
@@ -274,10 +286,11 @@ extension BallBubble {
         let english = model.settings.lang == "en"
         if let line = session(model) { return .line(line.text, line.color) }
         if model.dialogue.isConnected, let exchange = pill.exchange {
-            if let tool = exchange.reply.tool { return .tool(tool) }
+            if let tool = exchange.reply.tool { return .tool(tool, status: exchange.reply.status) }
             if !exchange.reply.text.isEmpty {
                 return .answer(exchange.reply.text, more: PillMetrics.overflows(exchange.reply.text, width: room - 28))
             }
+            if let status = exchange.reply.status { return .tool("OpenClaw", status: status) }
             if exchange.working { return .dots }
         }
         if let line = workshop(model) { return .line(line.text, line.color) }
@@ -328,15 +341,30 @@ struct BubbleBody: View {
                 .fixedSize(horizontal: false, vertical: true)
         case .dots:
             ThinkingDots()
-        case .tool(let name):
-            HStack(spacing: 7) {
-                Image(systemName: "gearshape.2")
-                    .font(.system(size: 11, weight: .semibold))
-                Text(name).font(.system(size: 12.5, weight: .medium, design: .monospaced))
-                Text(english ? "running…" : "en cours…").font(.system(size: 12.5))
+        case .tool(let name, let status):
+            if let status, !status.isEmpty {
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: "gearshape.2")
+                        .font(.system(size: 11, weight: .semibold))
+                        .padding(.top, 2)
+                    Text(status)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(OrbLook.blue.color())
+            } else {
+                HStack(spacing: 7) {
+                    Image(systemName: "gearshape.2")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(name).font(.system(size: 12.5, weight: .medium, design: .monospaced))
+                    Text(english ? "running…" : "en cours…").font(.system(size: 12.5))
+                }
+                .foregroundStyle(OrbLook.blue.color())
+                .lineLimit(1)
             }
-            .foregroundStyle(OrbLook.blue.color())
-            .lineLimit(1)
         case .answer(let text, let more):
             VStack(alignment: .leading, spacing: 5) {
                 Text(text)
@@ -475,15 +503,32 @@ private struct PillView: View {
     @Environment(\.accessibilityReduceMotion) private var still
     var place: BallPlace
     @State private var out = false
+    @State private var expandHover = false
 
     var body: some View {
         let english = model.settings.lang == "en"
         let shape = Pill(corner: PillMetrics.base / 2)
         let inset = (PillMetrics.base - PillMetrics.line) / 2
         HStack(alignment: .bottom, spacing: 8) {
+            Button { MacShell.shared?.switchPillToConversation() } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(expandHover ? 0.9 : 0.5))
+                    .frame(width: 28, height: 28)
+                    .background(Color.white.opacity(expandHover ? 0.14 : 0.06), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .onHover { expandHover = $0 }
+            .help(english ? "Open Conversation" : "Ouvrir Conversation")
+            .accessibilityLabel(english ? "Open Conversation" : "Ouvrir Conversation")
+            .padding(.bottom, (PillMetrics.base - 28) / 2)
+
             ZStack(alignment: .topLeading) {
                 if pill.draft.isEmpty {
-                    Text(english ? "Write to Olympia…" : "Écrire à Olympia…")
+                    let direct = model.settings.openclawMode == .direct
+                    Text(direct
+                         ? (english ? "Write to OpenClaw…" : "Écrire à OpenClaw…")
+                         : (english ? "Write to Olympia…" : "Écrire à Olympia…"))
                         .font(.system(size: 14))
                         .foregroundStyle(Color(white: 0.55))
                         .frame(height: PillMetrics.line)
@@ -497,8 +542,7 @@ private struct PillView: View {
             button(english: english)
                 .padding(.bottom, (PillMetrics.base - 28) / 2)
         }
-        .padding(.leading, 18)
-        .padding(.trailing, 8)
+        .padding(.horizontal, 8)
         .frame(width: PillMetrics.width, height: PillMetrics.height(lines: pill.lines))
         .background { shape.fill(Color(.sRGB, red: 8 / 255, green: 8 / 255, blue: 10 / 255, opacity: 0.94)) }
         .overlay {
@@ -509,15 +553,21 @@ private struct PillView: View {
         }
         .compositingGroup()
         .shadow(color: .black.opacity(0.4), radius: 5, y: 3)
-        // It slides out of the ball, toward the middle of the screen.
-        .scaleEffect(x: out || still ? 1 : 0.5, anchor: place.leading ? .leading : .trailing)
-        .opacity(out ? 1 : 0)
+        // It slides out of the ball, toward the middle of the screen (skipped
+        // during a fluid morph handoff, where it snaps solid behind the opaque
+        // overlay before the overlay dissolves).
+        .scaleEffect(x: out || still || MacShell.state.morphing ? 1 : 0.5, anchor: place.leading ? .leading : .trailing)
+        .opacity(MacShell.state.hidePill ? 0 : (out ? 1 : 0))
         .padding(PillMetrics.margin)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: place.below ? .top : .bottom)
         .animation(.easeOut(duration: 0.12), value: pill.lines)
         .onChange(of: pill.isOpen, initial: true) { _, open in
             if open {
-                withAnimation(.easeOut(duration: 0.16)) { out = true }
+                if MacShell.state.morphing {
+                    out = true
+                } else {
+                    withAnimation(.easeOut(duration: 0.16)) { out = true }
+                }
             } else {
                 out = false
             }

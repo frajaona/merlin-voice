@@ -1,9 +1,11 @@
 import OlympiaCore
 import SwiftUI
 
-/// Text sizes and spacing of the thread: the window's and the iPad's, or the
-/// smaller ones of the Mac's floating panel, which is 360 points wide.
+/// Text sizes and spacing of the thread: the iPad's, or the smaller ones of
+/// the Mac, in its window (Fred, 2026-12-27: "too big") as in its floating
+/// panel, which is 360 points wide.
 struct ThreadMetrics {
+    var title: CGFloat = 13
     var text: CGFloat = 16
     var meta: CGFloat = 12
     var filtered: CGFloat = 13
@@ -25,16 +27,28 @@ struct ThreadMetrics {
     static let regular = ThreadMetrics()
     /// The Mac's own body size (13 points), and everything else in step.
     static let compact = ThreadMetrics(
-        text: 13, meta: 10.5, filtered: 11.5, tool: 11, toolIcon: 10, marker: 6,
+        title: 11, text: 13, meta: 10.5, filtered: 11.5, tool: 11, toolIcon: 10, marker: 6,
         rowGap: 11, metaGap: 2, side: 16,
         field: 13, fieldSide: 12, fieldHeight: 7, button: 28, icon: 12,
         barSide: 12, barHeight: 8, barGap: 8)
+
+    /// What the main screen uses: the Mac reads at 13 points, the iPad at 16.
+    #if os(macOS)
+    static let window = compact
+    /// The Mac's window reads like its floating panel (Fred, 2026-12-28:
+    /// "the messages order should be inversed"): newest last, above the field.
+    static let windowNewestLast = true
+    #else
+    static let window = regular
+    static let windowNewestLast = false
+    #endif
 }
 
 /// The dated thread and the text field. Newest first, as on the dashboard
 /// (Fred, 2026-08-19): the latest exchange stays visible without scrolling.
-/// The Mac's floating panel reads the other way (Fred, 2026-12-25): newest
-/// last, just above the field, and it scrolls down to what he has just typed.
+/// The Mac reads the other way, in its floating panel (Fred, 2026-12-25) and
+/// in its window (2026-12-28): newest last, just above the field, and it
+/// scrolls down to what he has just typed. The iPad keeps newest first.
 struct ConversationPanel: View {
     @Environment(DialogueModel.self) private var model
     var typing: FocusState<Bool>.Binding
@@ -56,12 +70,12 @@ struct ConversationPanel: View {
         VStack(spacing: 0) {
             if showsTitle {
                 Text("Conversation")
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .font(.system(size: metrics.title, weight: .semibold, design: .rounded))
                     .textCase(.uppercase)
                     .kerning(1.2)
                     .foregroundStyle(Color(white: 0.42))
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, metrics.side)
                     .padding(.top, 22)
                     .padding(.bottom, 10)
             }
@@ -76,7 +90,10 @@ struct ConversationPanel: View {
                             .padding(.top, 8)
                     }
                     ForEach(newestLast ? model.dialogue.entries : model.dialogue.entries.reversed()) { entry in
-                        ThreadRow(entry: entry, metrics: metrics)
+                        ThreadRow(
+                            entry: entry,
+                            toolStatus: model.dialogue.toolStatus(for: entry.id),
+                            metrics: metrics)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -117,7 +134,14 @@ struct ConversationPanel: View {
             .buttonStyle(.plain)
             .accessibilityLabel(model.settings.speakReplies ? "Réponse à voix haute" : "Réponse silencieuse")
 
-            TextField(connected ? "Écrire à Olympia…" : "Connecte-toi pour écrire…", text: $draft)
+            #if os(macOS)
+            let placeholder = connected
+                ? (model.settings.openclawMode == .direct ? "Écrire à OpenClaw…" : "Écrire à Olympia…")
+                : "Connecte-toi pour écrire…"
+            #else
+            let placeholder = connected ? "Écrire à Olympia…" : "Connecte-toi pour écrire…"
+            #endif
+            TextField(placeholder, text: $draft)
                 .focused(typing)
                 .textFieldStyle(.plain)  // The Mac would draw its own box inside the capsule.
                 .submitLabel(.send)
@@ -152,6 +176,7 @@ struct ConversationPanel: View {
 
 private struct ThreadRow: View {
     var entry: ThreadEntry
+    var toolStatus: String?
     var metrics: ThreadMetrics
 
     private static let clock: DateFormatter = {
@@ -164,12 +189,12 @@ private struct ThreadRow: View {
         switch entry.kind {
         case .voice(let speaker):
             message(marker: AnyView(Circle().fill(OrbLook.green.color()).frame(width: metrics.marker, height: metrics.marker)),
-                    who: speaker ?? "inconnu", text: entry.text, textColor: Color(white: 0.78))
+                    who: speaker ?? "inconnu", text: entry.text, textColor: Color(white: 0.78), markdown: false)
         case .keyboard:
             message(marker: AnyView(Circle().strokeBorder(OrbLook.blue.color(), lineWidth: 1.5).frame(width: metrics.marker, height: metrics.marker)),
-                    who: "clavier", text: entry.text, textColor: Color(white: 0.78))
+                    who: "clavier", text: entry.text, textColor: Color(white: 0.78), markdown: false)
         case .assistant:
-            message(marker: nil, who: "Olympia", text: entry.text, textColor: .white)
+            message(marker: nil, who: "Olympia", text: entry.text, textColor: .white, markdown: true)
         case .filtered(let reason):
             (Text("✕ \(entry.text) ").foregroundStyle(Color(white: 0.36))
                 + Text("— \(reason)").foregroundStyle(Color(white: 0.26)))
@@ -179,7 +204,14 @@ private struct ThreadRow: View {
                 Image(systemName: running ? "gearshape.2" : cancelled ? "xmark" : "checkmark")
                     .font(.system(size: metrics.toolIcon, weight: .semibold))
                 Text(entry.text).font(.system(size: metrics.tool, weight: .medium, design: .monospaced))
-                Text(running ? "en cours…" : cancelled ? "annulé" : "terminé").font(.system(size: metrics.tool))
+                if running, let toolStatus, !toolStatus.isEmpty {
+                    Text("· \(toolStatus)")
+                        .font(.system(size: metrics.tool))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                } else {
+                    Text(running ? "en cours…" : cancelled ? "annulé" : "terminé").font(.system(size: metrics.tool))
+                }
             }
             .foregroundStyle(running ? OrbLook.blue.color() : Color(white: 0.4))
             .padding(.horizontal, 10)
@@ -194,7 +226,7 @@ private struct ThreadRow: View {
         }
     }
 
-    private func message(marker: AnyView?, who: String, text: String, textColor: Color) -> some View {
+    private func message(marker: AnyView?, who: String, text: String, textColor: Color, markdown: Bool) -> some View {
         VStack(alignment: .leading, spacing: metrics.metaGap) {
             HStack(spacing: 6) {
                 Text(Self.clock.string(from: entry.date))
@@ -203,11 +235,23 @@ private struct ThreadRow: View {
             }
             .font(.system(size: metrics.meta, weight: .medium, design: .rounded))
             .foregroundStyle(Color(white: 0.4))
-            Text(text)
+            renderedText(text, markdown: markdown)
                 .font(.system(size: metrics.text))
                 .foregroundStyle(textColor)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private func renderedText(_ text: String, markdown: Bool) -> Text {
+        guard markdown,
+              let attributed = try? AttributedString(
+                  markdown: text,
+                  options: AttributedString.MarkdownParsingOptions(
+                      interpretedSyntax: .inlineOnlyPreservingWhitespace))
+        else {
+            return Text(text)
+        }
+        return Text(attributed)
     }
 }

@@ -6,6 +6,9 @@ import SwiftUI
 struct MainScreen: View {
     @Environment(DialogueModel.self) private var model
     @FocusState private var typing: Bool
+    #if os(macOS)
+    @State private var tab = SideTab.atLaunch
+    #endif
 
     var body: some View {
         @Bindable var model = model
@@ -63,7 +66,7 @@ struct MainScreen: View {
                 // Hung under the caption without moving the orb when it
                 // comes and goes.
                 .overlay(alignment: .bottom) {
-                    WorkshopChip()
+                    chip
                         .frame(width: max(120, stageWidth - 48))
                         .alignmentGuide(.bottom) { $0[.top] - 14 }
                 }
@@ -91,7 +94,7 @@ struct MainScreen: View {
             .frame(width: stageWidth)
 
             if panelOpen {
-                ConversationPanel(typing: $typing)
+                sidePanel
                     .frame(width: panelWidth)
                     .background(Color(white: 0.045))
                     .overlay(alignment: .leading) {
@@ -100,6 +103,31 @@ struct MainScreen: View {
                     .transition(.move(edge: .trailing))
             }
         }
+    }
+
+    /// The Mac's panel has two tabs, the conversation and Olympia's tools
+    /// (Fred, 2026-12-27); the iPad's is the conversation.
+    @ViewBuilder
+    private var sidePanel: some View {
+        #if os(macOS)
+        SidePanel(typing: $typing, tab: $tab)
+        #else
+        ConversationPanel(typing: $typing, metrics: .window)
+        #endif
+    }
+
+    /// On the Mac the workshop's line leads to the "Outils" tab; the sheet
+    /// stays reachable from there.
+    @ViewBuilder
+    private var chip: some View {
+        #if os(macOS)
+        WorkshopChip(open: {
+            withAnimation(.snappy) { model.settings.panelOpen = true }
+            tab = .tools
+        })
+        #else
+        WorkshopChip()
+        #endif
     }
 
     // MARK: iPhone, and iPad sharing its screen
@@ -124,7 +152,8 @@ struct MainScreen: View {
             .padding(.bottom, 10)
             .animation(.snappy, value: typing)
 
-            ConversationPanel(typing: $typing, showsTitle: false)
+            ConversationPanel(typing: $typing, showsTitle: false, metrics: .window,
+                              newestLast: ThreadMetrics.windowNewestLast)
         }
         .frame(maxWidth: 560)
     }
@@ -292,3 +321,80 @@ struct RoundButton: View {
         .accessibilityLabel(label)
     }
 }
+
+#if os(macOS)
+enum SideTab: String {
+    case conversation, tools
+
+    /// `OLYMPIA_TEST_TAB=tools`: the tab shown at launch, for a picture.
+    static var atLaunch: SideTab {
+        #if DEBUG
+        if let tab = ProcessInfo.processInfo.environment["OLYMPIA_TEST_TAB"].flatMap(SideTab.init(rawValue:)) { return tab }
+        #endif
+        return .conversation
+    }
+}
+
+/// The side panel of the Mac's window: the conversation, or Olympia's
+/// tools. The count on "Outils" is what waits on a person.
+struct SidePanel: View {
+    @Environment(DialogueModel.self) private var model
+    var typing: FocusState<Bool>.Binding
+    @Binding var tab: SideTab
+
+    var body: some View {
+        let waiting = model.workshop.board?.mine.count ?? 0
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                tabButton("Conversation", .conversation)
+                tabButton("Outils", .tools, count: waiting)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
+            }
+
+            ZStack {
+                // Kept while the tools are shown: what was being typed stays.
+                ConversationPanel(typing: typing, showsTitle: false, metrics: .window,
+                                  newestLast: ThreadMetrics.windowNewestLast)
+                    .opacity(tab == .conversation ? 1 : 0)
+                    .allowsHitTesting(tab == .conversation)
+                    .accessibilityHidden(tab != .conversation)
+                if tab == .tools { ToolsList() }
+            }
+        }
+    }
+
+    private func tabButton(_ title: String, _ value: SideTab, count: Int = 0) -> some View {
+        let selected = tab == value
+        return Button { tab = value } label: {
+            HStack(spacing: 7) {
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(selected ? Color.white : Color(white: 0.62))
+                if count > 0 {
+                    Text("\(count)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 5)
+                        .frame(minWidth: 16, minHeight: 16)
+                        .background(RGB(0xFFD479).color(), in: Capsule())
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(selected ? Color.white : .clear).frame(height: 2)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(count > 0 ? "\(title), \(count) en attente de ton accord" : title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+#endif

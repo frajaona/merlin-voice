@@ -423,8 +423,10 @@ struct BallStage: View {
         let side = talk ? metrics.talk : metrics.rest
         let widest = BallMetrics.side + metrics.rest
         // A panel open beside the ball says more than the bubble, which
-        // would also lie across it.
-        let content = MacShell.state.anyPanelOpen
+        // would also lie across it. During a fluid morph we keep laying out
+        // the bubble invisibly so its exact target frame is measured.
+        let suppressBubble = MacShell.state.anyPanelOpen && !MacShell.state.morphing
+        let content = suppressBubble
             ? nil : BallBubble.content(model, pill, room: min(PillMetrics.answerWidth, widest))
         let room = min(content?.isAnswer == true ? PillMetrics.answerWidth : BallMetrics.lineWidth, widest)
         // An answer and the workshop's line open a panel when clicked.
@@ -440,6 +442,7 @@ struct BallStage: View {
                     // A box with no height on the ball's edge: the bubble
                     // grows away from it, whatever its number of lines.
                     BubbleView(content: content, english: model.settings.lang == "en")
+                        .opacity(MacShell.state.hideBubble ? 0 : 1)
                         .overlay(alignment: .topTrailing) {
                             if content.isAnswer {
                                 // Its centre on the outline (`BallPlace.close`
@@ -614,7 +617,7 @@ final class BallPanel: NSPanel {
     func bubbleClicked() {
         guard place.bubbleActs else { return }
         switch BallBubble.click(model, MacShell.pill, room: place.bubble.width) {
-        case .conversation: MacShell.state.conversationOpen = true
+        case .conversation: MacShell.shared?.switchPillToConversation()
         case .workshop: MacShell.state.workshopOpen = true
         case nil: break
         }
@@ -624,6 +627,11 @@ final class BallPanel: NSPanel {
     /// and opens nothing.
     func closeClicked() {
         MacShell.pill.dismiss()
+    }
+
+    /// Context menu shown on right-click (or Control-click) on the ball.
+    func contextMenu() -> NSMenu {
+        OrbContextMenu.build(for: model)
     }
 
     #if DEBUG
@@ -721,7 +729,24 @@ final class BallHost: NSHostingView<AnyView> {
         ball?.pointer(nil)
     }
 
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let ball, ball.ballContains(event.locationInWindow) else { return nil }
+        return ball.contextMenu()
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        if let menu = menu(for: event) {
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+        } else {
+            super.rightMouseDown(with: event)
+        }
+    }
+
     override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control), let menu = menu(for: event) {
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+            return
+        }
         onBall = ball?.ballContains(event.locationInWindow) ?? true
         onClose = !onBall && ball?.closeContains(event.locationInWindow) == true
         start = NSEvent.mouseLocation
@@ -757,6 +782,178 @@ final class BallHost: NSHostingView<AnyView> {
         } else {
             ball?.clicked()
         }
+    }
+}
+
+// MARK: Orb context menu
+
+/// `NSMenuItem` that carries its own action closure (lives as long as its menu).
+@MainActor
+private final class ClosureMenuItem: NSMenuItem {
+    private let run: @MainActor () -> Void
+
+    init(title: String, state: NSControl.StateValue = .off, enabled: Bool = true, action: @escaping @MainActor () -> Void) {
+        self.run = action
+        super.init(title: title, action: #selector(trigger), keyEquivalent: "")
+        self.target = self
+        self.state = state
+        self.isEnabled = enabled
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    @objc private func trigger() {
+        run()
+    }
+}
+
+/// Right-click menu on the floating orb: quick access to Conversation,
+/// Workshop, OpenClaw mode/thread, sound/privacy controls, Settings, and Quit.
+@MainActor
+private enum OrbContextMenu {
+    static func build(for model: DialogueModel) -> NSMenu {
+        let menu = NSMenu(title: "Olympia")
+        menu.autoenablesItems = false
+        let settings = model.settings
+        let connected = model.dialogue.isConnected
+
+        let header = NSMenuItem(title: "Olympia · \(model.orb.word)", action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        menu.addItem(header)
+        menu.addItem(.separator())
+
+        menu.addItem(ClosureMenuItem(
+            title: "Conversation",
+            state: MacShell.state.conversationOpen ? .on : .off
+        ) {
+            if MacShell.state.conversationOpen {
+                MacShell.state.conversationOpen = false
+            } else {
+                MacShell.shared?.switchPillToConversation()
+            }
+        })
+
+        let writeTitle = settings.openclawMode == .direct ? "Écrire à OpenClaw…" : "Écrire à Olympia…"
+        menu.addItem(ClosureMenuItem(
+            title: writeTitle,
+            enabled: settings.textOnly || connected
+        ) {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(120))
+                MacShell.shared?.openPill()
+            }
+        })
+
+        let workshopTitle: String = switch model.workshop.cue {
+        case .none: "Atelier"
+        case .building: "Atelier (construction en cours)"
+        case .ready:
+            {
+                let count = model.workshop.state?.ready.count ?? 1
+                return count > 1 ? "Atelier (\(count) outils prêts)" : "Atelier (1 outil prêt)"
+            }()
+        }
+        menu.addItem(ClosureMenuItem(
+            title: workshopTitle,
+            state: MacShell.state.workshopOpen ? .on : .off
+        ) {
+            MacShell.state.workshopOpen.toggle()
+        })
+
+        menu.addItem(.separator())
+
+        // OpenClaw quick switcher (mode + thread + /new reset)
+        let ocItem = NSMenuItem(title: "OpenClaw", action: nil, keyEquivalent: "")
+        let ocMenu = NSMenu(title: "OpenClaw")
+        ocMenu.autoenablesItems = false
+        for mode in OpenClawMode.allCases {
+            ocMenu.addItem(ClosureMenuItem(
+                title: mode.title,
+                state: settings.openclawMode == mode ? .on : .off
+            ) {
+                settings.openclawMode = mode
+            })
+        }
+        ocMenu.addItem(.separator())
+        for session in OpenClawSession.allCases {
+            ocMenu.addItem(ClosureMenuItem(
+                title: session.title,
+                state: settings.openclawSession == session ? .on : .off
+            ) {
+                settings.openclawSession = session
+            })
+        }
+        ocMenu.addItem(.separator())
+        ocMenu.addItem(ClosureMenuItem(
+            title: "Nouveau fil éphémère",
+            enabled: connected
+        ) {
+            model.send("/new")
+        })
+        ocItem.submenu = ocMenu
+        menu.addItem(ocItem)
+
+        menu.addItem(ClosureMenuItem(
+            title: "Voix",
+            state: model.soundOn ? .on : .off
+        ) {
+            model.toggleSound()
+        })
+
+        if !settings.textOnly {
+            menu.addItem(ClosureMenuItem(
+                title: "Micro",
+                state: model.micOn ? .on : .off
+            ) {
+                model.toggleMic()
+            })
+        }
+
+        if model.orb == .speaking {
+            menu.addItem(ClosureMenuItem(title: "Couper la parole") {
+                model.orbTapped()
+            })
+        }
+
+        if model.dialogue.onHold {
+            menu.addItem(ClosureMenuItem(title: "Réveiller (fin du mode privé)") {
+                model.wake()
+            })
+        } else {
+            menu.addItem(ClosureMenuItem(title: "Chut (mode privé)", enabled: connected) {
+                model.hush()
+            })
+        }
+
+        menu.addItem(.separator())
+
+        menu.addItem(ClosureMenuItem(title: "Afficher la fenêtre") {
+            MacShell.shared?.showWindow()
+        })
+        menu.addItem(ClosureMenuItem(title: "Réglages…") {
+            model.showSettings = true
+        })
+
+        if model.orb == .offline || model.orb == .error {
+            menu.addItem(ClosureMenuItem(title: "Se connecter") {
+                model.connect()
+            })
+        } else {
+            menu.addItem(ClosureMenuItem(title: "Déconnecter") {
+                model.disconnect()
+            })
+        }
+
+        menu.addItem(.separator())
+
+        menu.addItem(ClosureMenuItem(title: "Quitter Olympia") {
+            NSApp.terminate(nil)
+        })
+
+        return menu
     }
 }
 
@@ -942,7 +1139,13 @@ struct BallMenu: View {
         Divider()
         // Each in a panel of its own beside the ball; a tick while it is open.
         Toggle("Conversation", isOn: Binding(get: { MacShell.state.conversationOpen },
-                                             set: { MacShell.state.conversationOpen = $0 }))
+                                             set: { open in
+                                                 if open {
+                                                     MacShell.shared?.switchPillToConversation()
+                                                 } else {
+                                                     MacShell.state.conversationOpen = false
+                                                 }
+                                             }))
         Toggle(workshopTitle, isOn: Binding(get: { MacShell.state.workshopOpen },
                                             set: { MacShell.state.workshopOpen = $0 }))
         Divider()
@@ -1034,6 +1237,8 @@ final class MacShell: NSObject, NSApplicationDelegate {
 
     private var panel: BallPanel?
     private var pillPanel: PillPanel?
+    private var morphPanel: FluidMorphPanel?
+    private var morphTask: Task<Void, Never>?
     private var floating: [FloatingPanel.Kind: FloatingPanel] = [:]
     private var hotKeySet = false
     private var workshopVisible = false
@@ -1284,8 +1489,9 @@ final class MacShell: NSObject, NSApplicationDelegate {
         // The panels beside the ball go with it.
         let state = Self.state
         // So does the field, and it makes way for the conversation, which
-        // opens where it is and has a field of its own.
-        if Self.pill.isOpen, !widget || state.conversationOpen { Self.pill.close() }
+        // opens where it is and has a field of its own (held open while a
+        // fluid morph measures its target frame).
+        if Self.pill.isOpen, !widget || (state.conversationOpen && !state.morphing) { Self.pill.close() }
         showPill()
         if !widget, state.anyPanelOpen {
             state.conversationOpen = false
@@ -1332,6 +1538,7 @@ final class MacShell: NSObject, NSApplicationDelegate {
         if let area = (ball.screen ?? NSScreen.main)?.visibleFrame {
             shown.place(beside: ball.dialogueRect, in: area, past: other.map { $0.frame.width + 14 } ?? 0)
         }
+        shown.alphaValue = (kind == .conversation && Self.state.hideConversation) ? 0 : 1
         shown.orderFrontRegardless()
         clearField()
     }
@@ -1374,6 +1581,189 @@ final class MacShell: NSObject, NSApplicationDelegate {
         Self.pill.wantsKeyboard = keyboard
         Self.pill.open()
         sync()
+    }
+
+    /// Closes the floating Conversation panel and opens the pill showing the
+    /// latest exchange in the bubble, with a fluid metaball split transition.
+    func switchConversationToPill() {
+        guard let ball = panel else { return }
+        let convFrame = floating[.conversation]?.frame
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || convFrame == nil {
+            Self.state.conversationOpen = false
+            float(.conversation, open: false)
+            Self.pill.showLatestTurn()
+            Self.pill.wantsKeyboard = true
+            Self.pill.open()
+            sync()
+            return
+        }
+        guard let startConv = convFrame else { return }
+        cancelMorph()
+
+        // Stage the real pill + bubble invisibly while keeping Conversation on
+        // screen for one layout frame (~20 ms) so BallStage reports the exact
+        // target bubble geometry with zero blank-frame flicker.
+        Self.state.morphing = true
+        Self.state.hideBubble = true
+        Self.state.hidePill = true
+        Self.pill.showLatestTurn()
+        Self.pill.wantsKeyboard = false
+        Self.pill.open()
+        sync()
+
+        let pillScreen = pillCapsuleScreenRect(for: ball)
+
+        morphTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(25))
+            guard !Task.isCancelled, let self, let ball = self.panel else { return }
+            let bubbleScreen = self.bubbleScreenRect(for: ball)
+            self.runFluidMorph(
+                direction: .split,
+                conversationScreen: startConv,
+                bubbleScreen: bubbleScreen,
+                pillScreen: pillScreen
+            ) {
+                // Snap both bubble and pill to 100% solid + focused BEHIND the
+                // still-opaque overlay (which sits at statusBar + 1), so the
+                // overlay dissolves cleanly with zero fade dip or focus flash.
+                Self.state.hideBubble = false
+                Self.state.hidePill = false
+                self.pillPanel?.takeKeyboard()
+            } finish: {
+                Self.state.morphing = false
+            }
+            // Overlay now covers startConv identically: hide Conversation behind it.
+            Self.state.conversationOpen = false
+            self.float(.conversation, open: false)
+        }
+    }
+
+    /// Expands the pill + bubble into the floating Conversation panel with a
+    /// reverse fluid metaball merge transition.
+    func switchPillToConversation() {
+        guard let ball = panel else {
+            Self.state.conversationOpen = true
+            return
+        }
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            Self.state.conversationOpen = true
+            return
+        }
+        cancelMorph()
+
+        let bubbleScreen = bubbleScreenRect(for: ball)
+        let pillWasOpen = Self.pill.isOpen
+        let pillScreen = pillWasOpen ? pillCapsuleScreenRect(for: ball) : (bubbleScreen ?? ball.restRect)
+
+        // Prepare Conversation invisibly so we get its exact target screen frame.
+        Self.state.morphing = true
+        Self.state.hideConversation = true
+        Self.state.conversationOpen = true
+        sync()
+
+        guard let convPanel = floating[.conversation] else {
+            cancelMorph()
+            return
+        }
+        let targetConv = convPanel.frame
+        convPanel.alphaValue = 0
+
+        runFluidMorph(
+            direction: .merge,
+            conversationScreen: targetConv,
+            bubbleScreen: bubbleScreen,
+            pillScreen: pillScreen
+        ) {
+            // Make the real Conversation panel 100% solid behind the still-opaque
+            // morph overlay, so the overlay dissolves straight into the panel with
+            // zero brightness dip or blink.
+            Self.state.hideConversation = false
+            convPanel.alphaValue = 1
+        } finish: {
+            convPanel.alphaValue = 1
+            Self.pill.close()
+            Self.state.morphing = false
+            Self.state.hideBubble = false
+            Self.state.hidePill = false
+            self.sync()
+        }
+        // Overlay now covers bubble + pill identically: hide them behind it.
+        Self.state.hideBubble = true
+        Self.state.hidePill = true
+    }
+
+    private func pillCapsuleScreenRect(for ball: BallPanel) -> NSRect {
+        let rest = ball.restRect
+        let x = ball.place.leading
+            ? rest.maxX + PillMetrics.gap
+            : rest.minX - PillMetrics.gap - PillMetrics.width
+        let height = PillMetrics.height(lines: Self.pill.lines)
+        let y = ball.place.below
+            ? rest.midY + PillMetrics.base / 2 - height
+            : rest.midY - PillMetrics.base / 2
+        return NSRect(x: x, y: y, width: PillMetrics.width, height: height)
+    }
+
+    private func bubbleScreenRect(for ball: BallPanel) -> NSRect? {
+        let b = ball.place.bubble
+        guard !b.isEmpty else { return nil }
+        return NSRect(
+            x: ball.frame.minX + b.minX,
+            y: ball.frame.maxY - b.maxY,
+            width: b.width,
+            height: b.height
+        )
+    }
+
+    private func runFluidMorph(
+        direction: FluidMorphModel.Direction,
+        conversationScreen: NSRect,
+        bubbleScreen: NSRect?,
+        pillScreen: NSRect,
+        reveal: @escaping @MainActor () -> Void,
+        finish: @escaping @MainActor () -> Void
+    ) {
+        var union = conversationScreen.union(pillScreen)
+        if let bubbleScreen { union = union.union(bubbleScreen) }
+        let overlayFrame = union.insetBy(dx: -40, dy: -40)
+        let duration: TimeInterval = 0.44
+        let morphModel = FluidMorphModel(
+            direction: direction,
+            overlayFrame: overlayFrame,
+            conversationScreen: conversationScreen,
+            bubbleScreen: bubbleScreen,
+            pillScreen: pillScreen,
+            duration: duration
+        )
+        let overlay = FluidMorphPanel(model: morphModel)
+        morphPanel?.orderOut(nil)
+        morphPanel = overlay
+        overlay.orderFrontRegardless()
+
+        morphTask = Task { @MainActor [weak self] in
+            // Reveal target UI at 80% while the overlay is still 100% opaque
+            // (overlay dissolves from 84% to 100%), so there is never an opacity gap.
+            try? await Task.sleep(for: .milliseconds(Int(duration * 800)))
+            guard !Task.isCancelled else { return }
+            reveal()
+            try? await Task.sleep(for: .milliseconds(Int(duration * 230)))
+            guard !Task.isCancelled, let self else { return }
+            self.morphPanel?.orderOut(nil)
+            self.morphPanel = nil
+            finish()
+        }
+    }
+
+    private func cancelMorph() {
+        morphTask?.cancel()
+        morphTask = nil
+        morphPanel?.orderOut(nil)
+        morphPanel = nil
+        floating[.conversation]?.alphaValue = 1
+        Self.state.morphing = false
+        Self.state.hideBubble = false
+        Self.state.hidePill = false
+        Self.state.hideConversation = false
     }
 
     /// A click on the ball or the global key, text only: open the field,

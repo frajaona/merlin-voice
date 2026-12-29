@@ -4,6 +4,39 @@ import Observation
 import OlympiaCore
 import os
 
+/// How typed turns on the Mac reach OpenClaw.
+enum OpenClawMode: String, CaseIterable, Identifiable {
+    /// Merlin routes local tools vs OpenClaw; `/oc …` forces direct anytime.
+    case auto
+    /// Every typed turn skips Merlin's LLM and streams straight from OpenClaw;
+    /// `/merlin …` forces Merlin for one turn.
+    case direct
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .auto: return "Auto (Merlin décide)"
+        case .direct: return "Direct OpenClaw"
+        }
+    }
+}
+
+/// Which OpenClaw conversation thread the Mac writes to.
+enum OpenClawSession: String, CaseIterable, Identifiable {
+    /// Isolated thread that rotates automatically after 30 min idle (or `/new`).
+    case ephemeral
+    /// Shared persistent `agent:main:main` thread (Control UI & OpenClaw iOS).
+    case main
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .ephemeral: return "Éphémère (reset après 30 min)"
+        case .main: return "Partagé (main)"
+        }
+    }
+}
+
 /// What the person chose, kept across launches. The token is in the Keychain.
 @MainActor
 @Observable
@@ -39,6 +72,10 @@ final class AppSettings {
     /// the microphone, and a click on the ball opens a field to type in.
     /// Changed through `DialogueModel.setTextOnly`, which reopens the session.
     var textOnly: Bool { didSet { defaults.set(textOnly, forKey: "textOnly") } }
+    /// How typed Mac turns route to OpenClaw (`auto` or `direct`).
+    var openclawMode: OpenClawMode { didSet { defaults.set(openclawMode.rawValue, forKey: "openclawMode") } }
+    /// Which OpenClaw thread Mac turns use (`ephemeral` or `main`).
+    var openclawSession: OpenClawSession { didSet { defaults.set(openclawSession.rawValue, forKey: "openclawSession") } }
 
     private let defaults = UserDefaults.standard
 
@@ -80,6 +117,8 @@ final class AppSettings {
         ballScale = min(3, max(0.5, scale))
         menuBarIcon = icon
         textOnly = text
+        openclawMode = OpenClawMode(rawValue: defaults.string(forKey: "openclawMode") ?? "") ?? .auto
+        openclawSession = OpenClawSession(rawValue: defaults.string(forKey: "openclawSession") ?? "") ?? .ephemeral
     }
 
     var baseURL: URL? { ServerAddress.normalize(server) }
@@ -133,6 +172,7 @@ final class DialogueModel {
     init() {
         link = WebRTCLink(api: api)
         workshop = WorkshopModel(api: api, settings: settings)
+        workshop.conversationOn = { [weak self] in self?.dialogue.isConnected ?? false }
         // Text only is silent until "Voix" is ticked.
         soundOn = !settings.textOnly
         link.onEvent = { [weak self] event in self?.handle(event) }
@@ -293,6 +333,7 @@ final class DialogueModel {
             link.soundEnabled = soundOn
             cutUntilQuiet = false
             dialogue.linkUp()
+            workshop.conversationStarted()
             workshop.poke()
             refresh()
             onLinkUp?()
@@ -365,11 +406,20 @@ final class DialogueModel {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, dialogue.isConnected else { return }
         // Text only: "Voix" alone decides, and it starts unticked.
+        #if os(macOS)
+        let ocMode: String? = settings.openclawMode.rawValue
+        let ocSession: String? = settings.openclawSession.rawValue
+        #else
+        let ocMode: String? = nil
+        let ocSession: String? = nil
+        #endif
         link.send(RTVI.chat(
             text: text,
             speak: (settings.textOnly || settings.speakReplies) && soundOn,
             speaker: writer,
-            id: "chat-\(Int(Date().timeIntervalSince1970 * 1000))"))
+            id: "chat-\(Int(Date().timeIntervalSince1970 * 1000))",
+            openclawMode: ocMode,
+            openclawSession: ocSession))
         dialogue.typed(text, now: Date())
         refresh()
     }
@@ -549,7 +599,52 @@ final class DialogueModel {
             showSettings = sheet == "settings"
             workshop.showSheet = sheet == "workshop"
         }
-        if let stage = environment["OLYMPIA_TEST_WORKSHOP"] {
+        if environment["OLYMPIA_TEST_WORKSHOP"] == "board" {
+            // One request in every state, for the tools list.
+            let now = Date()
+            func request(_ name: String, _ capability: String, _ said: String?, _ status: String,
+                         slug: String? = nil, minutes: Double) -> WorkshopRequest {
+                WorkshopRequest(
+                    id: "essai-\(name)", capability: capability, userRequest: said, status: status, slug: slug,
+                    worker: status == "pending" ? nil : "agy",
+                    requestedAt: now.addingTimeInterval(-minutes * 60),
+                    buildingSince: status == "pending" ? nil : now.addingTimeInterval(-minutes * 60 + 90),
+                    builtAt: status == "built" ? now.addingTimeInterval(-minutes * 60 + 141) : nil,
+                    failedAt: status == "failed" ? now.addingTimeInterval(-minutes * 60 + 250) : nil)
+            }
+            workshop.freeze(WorkshopState(
+                requests: Self.sampleRevisions(environment["OLYMPIA_TEST_REVISION"], now: now) + [
+                    // One build at a time: with a revision in the picture, this one waits its turn.
+                    request("cantine", "lire le menu de la cantine (essai)", "Qu'est-ce que les enfants mangent à la cantine demain ?",
+                            environment["OLYMPIA_TEST_REVISION"] == nil ? "building" : "pending", minutes: 2.1),
+                    request("salon", "lire la température du salon (essai)", "Olympia, il fait combien dans le salon ?", "pending", minutes: 95),
+                    request("maree", "donner les horaires de marée (essai)", "La marée est haute à quelle heure demain à Arcachon ?", "built", slug: "essai_horaires_maree", minutes: 190),
+                    request("train", "donner les horaires de train (essai)", "Le prochain train pour Paris part à quelle heure ?", "failed", minutes: 1500),
+                    request("air", "dire la qualité de l'air (essai)", "Est-ce que l'air est bon dehors aujourd'hui ?", "built", slug: "essai_qualite_air", minutes: 2900),
+                    request("heure", "donner l'heure et la date (essai)", nil, "built", slug: "essai_heure", minutes: 5800),
+                    request("meteo", "voir la météo d'un lieu (essai)", "Quel temps fera-t-il demain à Bordeaux ?", "built", slug: "essai_meteo", minutes: 9000),
+                    request("minuteur", "mettre un minuteur (essai)", "Peux-tu mettre un minuteur de 10 minutes ?", "built", slug: "essai_minuteur", minutes: 190000),
+                ],
+                active: ["essai_qualite_air", "essai_heure", "essai_meteo", "essai_minuteur", "sonos_controle", "sonos_musique",
+                         "home_assistant", "family_lists", "brain_search", "web_search", "outil_sans_nom_connu"],
+                log: [
+                    "2026-12-26T09:41:00 processing request: [donner les horaires de train (essai)] -> essai_horaires_train",
+                    "2026-12-26T09:41:00 worker agy (essai) starting",
+                    "2026-12-26T09:44:10 worker agy candidate rejected: import interdit: socket",
+                    "2026-12-26T09:44:10 all workers failed for 'essai_horaires_train'",
+                    "2026-12-27T18:06:00 processing request: [donner les horaires de marée (essai)] -> essai_horaires_maree",
+                    "2026-12-27T18:06:00 worker agy (essai) starting",
+                    "2026-12-27T18:06:51 worker agy (essai) exited rc=0; tail: Limite : aucune source de marée réelle n'a été interrogée.",
+                    "2026-12-27T18:06:52 candidate 'essai_horaires_maree' built by agy (committed=True)",
+                    "2026-12-27T21:04:00 processing request: [lire le menu de la cantine (essai)] -> essai_menu_cantine",
+                    "2026-12-27T21:04:00 worker agy (essai) starting",
+                ],
+                revertible: environment["OLYMPIA_TEST_REVISION"] == "done" ? ["essai_meteo"] : []),
+                awaiting: ["essai_qualite_air"])
+            if let moment = environment["OLYMPIA_TEST_BENCH"], let bench = Self.sampleBench(moment) {
+                workshop.freeze(bench: bench)
+            }
+        } else if let stage = environment["OLYMPIA_TEST_WORKSHOP"] {
             let status = ["building": "building", "ready": "built", "failed": "failed"][stage] ?? "pending"
             let now = Date()
             workshop.freeze(WorkshopState(
@@ -586,6 +681,66 @@ final class DialogueModel {
         }
     }
 
+    /// With the made-up board: a revision of the weather tool, on its way
+    /// (`building`), waiting for approval (`ready`) or approved (`done`).
+    private static func sampleRevisions(_ moment: String?, now: Date) -> [WorkshopRequest] {
+        guard let moment, ["building", "ready", "done"].contains(moment) else { return [] }
+        return [WorkshopRequest(
+            id: "essai-meteo-revision", capability: "voir la météo d'un lieu (essai)",
+            userRequest: "Annonce aussi le vent, et dis s'il faut un parapluie.",
+            status: moment == "building" ? "building" : "built",
+            slug: moment == "building" ? nil : "essai_meteo", worker: "agy",
+            requestedAt: now.addingTimeInterval(-400), buildingSince: now.addingTimeInterval(-395),
+            builtAt: moment == "building" ? nil : now.addingTimeInterval(-250),
+            revises: "essai_meteo", approvedAt: moment == "done" ? now.addingTimeInterval(-60) : nil)]
+    }
+
+    /// A made-up moment of the bench, on the made-up board's weather tool.
+    private static func sampleBench(_ moment: String) -> ToolBench? {
+        let spec = ToolSpec(slug: "essai_meteo", about: "Météo d'un lieu.", params: [
+            ToolParam(name: "lieu", about: "Ville ou lieu, comme on le dit.", required: true),
+            ToolParam(name: "date", about: "Jour voulu : aujourd'hui, demain, ou une date. Vide : aujourd'hui."),
+        ])
+        let values = ["lieu": "Bordeaux", "date": "demain"]
+        func trial(_ json: [String: Any]) -> ToolTrial {
+            ToolTrial(json: json, arguments: values, summary: spec.summary(of: values))
+        }
+        let good = trial(["ok": true, "ran": true, "said": ["Je regarde la météo."], "elapsed": 0.84,
+                          "result": ["lieu": "Bordeaux", "date": "2026-12-29", "matin": "9 °C, couvert",
+                                     "apres_midi": "13 °C, éclaircies", "pluie": "20 %"]])
+        var bench = ToolBench(slug: "essai_meteo", candidate: false, title: "voir la météo d'un lieu (essai)",
+                              step: .form, spec: spec, values: values)
+        switch moment {
+        case "form": break
+        case "empty":
+            bench.values = ["date": "demain"]
+            bench.problem = "lieu : obligatoire"
+        case "confirm": bench.step = .confirm
+        case "running": bench.step = .running
+        case "result":
+            bench.step = .result
+            bench.trial = good
+        case "failed":
+            bench.step = .result
+            bench.trial = trial(["ok": false, "ran": true, "elapsed": 10.2, "said": ["Je regarde la météo."],
+                                 "error": "TimeoutError : le service météo n'a pas répondu"])
+        case "prompt":
+            bench.step = .prompt
+            bench.trial = good
+            bench.attached = true
+            bench.instruction = "Annonce aussi le vent, et dis s'il faut un parapluie."
+        case "revision":
+            bench.candidate = true
+            bench.step = .result
+            bench.trial = trial(["ok": true, "ran": true, "said": ["Je regarde la météo."], "elapsed": 1.1,
+                                 "result": ["lieu": "Bordeaux", "date": "2026-12-29", "matin": "9 °C, couvert",
+                                            "apres_midi": "13 °C, éclaircies", "pluie": "20 %",
+                                            "vent": "15 km/h, ouest", "parapluie": "non"]])
+        default: return nil
+        }
+        return bench
+    }
+
     /// Back to the real state, the real sound and the real workshop.
     func clearPreview() {
         orbOverride = nil
@@ -611,7 +766,12 @@ final class DialogueModel {
     ///     OLYMPIA_TEST_CONNECT=0             store server and token, do not connect
     ///     OLYMPIA_TEST_LEVELS=1              log the audio levels every second
     ///     OLYMPIA_TEST_RAWMIC=1              measure the raw microphone before connecting
-    ///     OLYMPIA_TEST_WORKSHOP=building     a made-up workshop: building, ready, failed or queued
+    ///     OLYMPIA_TEST_WORKSHOP=building     a made-up workshop: building, ready, failed or queued; board: one request in every state
+    ///     OLYMPIA_TEST_TAB=tools             Mac: the window's side panel opens on its "Outils" tab
+    ///     OLYMPIA_TEST_TOOL=essai-train      Mac: the line open in that tab (a request's id, tool-<file> for an original tool; none: all closed)
+    ///     OLYMPIA_TEST_REVISION=ready        with _WORKSHOP=board: a revision of the weather tool (building, ready, done)
+    ///     OLYMPIA_TEST_BENCH=result          with _WORKSHOP=board: a moment of the bench on the weather tool (form, empty,
+    ///                                        confirm, running, result, failed, prompt; revision: the candidate's try)
     ///     OLYMPIA_TEST_WIDGET=0              Mac: floating ball on (1) or off (0), for this launch only
     ///     OLYMPIA_TEST_FRAME=glass           Mac: the ball's frame (metal, glass, state, bare), for this launch only
     ///     OLYMPIA_TEST_BALL_SCALE=1.5        Mac: the ball's size, 0.5…3, for this launch only

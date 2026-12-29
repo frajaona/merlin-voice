@@ -57,6 +57,14 @@ final class ServerAPI: NSObject, URLSessionDelegate, @unchecked Sendable {
         configuration.waitsForConnectivity = false
         return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
     }()
+    /// For the one call that waits on real work: a tool being tried, which
+    /// the server lets run for a minute.
+    private lazy var patient: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 80
+        configuration.waitsForConnectivity = false
+        return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+    }()
 
     // MARK: Certificate trust
 
@@ -123,15 +131,16 @@ final class ServerAPI: NSObject, URLSessionDelegate, @unchecked Sendable {
     }
 
     @discardableResult
-    func post(base: URL, path: String, token: String, body: [String: Any]?) async throws -> [String: Any] {
-        try await send("POST", base: base, path: path, token: token, body: body)
+    func post(base: URL, path: String, token: String, body: [String: Any]?, patient: Bool = false) async throws -> [String: Any] {
+        try await send("POST", base: base, path: path, token: token, body: body, patient: patient)
     }
 
     func get(base: URL, path: String, token: String) async throws -> [String: Any] {
         try await send("GET", base: base, path: path, token: token, body: nil)
     }
 
-    private func send(_ method: String, base: URL, path: String, token: String, body: [String: Any]?) async throws -> [String: Any] {
+    private func send(_ method: String, base: URL, path: String, token: String, body: [String: Any]?,
+                      patient: Bool = false) async throws -> [String: Any] {
         guard let url = URL(string: path, relativeTo: base) else { throw LinkError.notConfigured }
         let host = "\(base.host ?? "?"):\(base.port ?? ServerAddress.defaultPort)"
         lock.withLock {
@@ -150,7 +159,7 @@ final class ServerAPI: NSObject, URLSessionDelegate, @unchecked Sendable {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await (patient ? self.patient : session).data(for: request)
         } catch {
             let (seen, approved) = lock.withLock { (presented[host], trusted[host]) }
             if let seen, seen != approved { throw LinkError.untrustedCertificate(fingerprint: seen) }
