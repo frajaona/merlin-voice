@@ -13,6 +13,12 @@ struct OlympiaApp: App {
     #endif
     @Environment(\.scenePhase) private var scenePhase
 
+    init() {
+        // A write to a connection the other side closed (WebRTC opening a
+        // session) must fail with an error, not kill the app.
+        signal(SIGPIPE, SIG_IGN)
+    }
+
     var body: some Scene {
         #if os(macOS)
         macScenes
